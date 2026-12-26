@@ -16,6 +16,8 @@ fixture = fixture.replace('-- INSERT_TARGET_POSITION', () => extract(
     'local TargetFuturePosition = LPH_NO_VIRTUALIZE(function()', 'local NEWFrame ='));
 fixture = fixture.replace('-- INSERT_NAMECALL', () => extract(
     'local Argument\nStaticRuntime.aimCommands =', 'local hookOK, hookInstalled'));
+fixture = fixture.replace('-- INSERT_ESP_CHECK', () => extract(
+    'function player:Check()', 'function player:Step(delta)'));
 const directory = await mkdtemp(join(tmpdir(), 'static-aim-test-'));
 try {
     const path = join(directory, 'test.luau');

@@ -1701,24 +1701,20 @@ local player = {}
 player.__index = player
 
 function player:Check()
-    if getgenv().esp.TargetOnly and self.instance ~= TargetPlr then
-        return false
-    end
-    
-    local character = self.instance.Character
+    if getgenv().esp.TargetOnly and self.instance ~= TargetPlr then return false end
+    local character = self.instance and self.instance.Character
     local rootpart = character and character:FindFirstChild('HumanoidRootPart')
-    local torso = character and character:FindFirstChild('UpperTorso')
-    local humanoid = rootpart and character:FindFirstChild('Humanoid')
-    if not humanoid or 0 >= humanoid.Health then
+    local torso = character and (character:FindFirstChild('UpperTorso') or character:FindFirstChild('Torso'))
+    local humanoid = character and character:FindFirstChildOfClass('Humanoid')
+    if not rootpart or not rootpart:IsA('BasePart') or not torso or not torso:IsA('BasePart')
+        or not humanoid or humanoid.Health <= 0 or humanoid.MaxHealth <= 0 then
         return false
     end
-
+    local camera = Workspace.CurrentCamera
+    if not camera then return false end
+    Camera = camera
     local screen_position, screen_visible = cframe_to_viewport(torso.CFrame * esp.CharacterOffset, true)
-
-    if not screen_visible then
-        return false
-    end
-
+    if not screen_visible then return false end
     return true, {
         character = character,
         rootpart = rootpart,
@@ -1727,16 +1723,16 @@ function player:Check()
         cframe = rootpart.CFrame * esp.CharacterOffset,
         health = humanoid.Health,
         maxhealth = humanoid.MaxHealth,
-        healthfactor = humanoid.Health / humanoid.MaxHealth,
-        distance = (rootpart.CFrame.p - Camera.CFrame.p).magnitude
+        healthfactor = math.clamp(humanoid.Health / humanoid.MaxHealth, 0, 1),
+        distance = (rootpart.CFrame.p - camera.CFrame.p).magnitude
     }
 end
 
 function player:Step(delta)
 
-    local check_pass, check_data = self:Check()
-
     self:SetVisible(false)
+
+    local check_pass, check_data = self:Check()
 
     if not check_pass then
         return

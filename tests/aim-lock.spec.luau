@@ -100,4 +100,52 @@ end)
 test("other lock mode passes unchanged",function()
     Static.Tech.LockType="Index";hooked(remote,"UpdateMousePos",42);assert(forwarded[3]==42)
 end)
+-- ESP regression cases use the actual Check method from DaHood.lua.
+local player = {}
+local esp = {CharacterOffset = {}}
+local environment = {esp = {TargetOnly = false}}
+local function getgenv() return environment end
+local Camera
+local Workspace = {CurrentCamera = {CFrame = {p = Vector3.zero}}}
+local visible = true
+local function cframe_to_viewport() return Vector3.zero, visible end
+vectorMT.__index = function(v,key)
+    if key == "magnitude" then return math.sqrt(v.X*v.X+v.Y*v.Y+v.Z*v.Z) end
+end
+-- INSERT_ESP_CHECK
+local function makeESP(rig)
+    local frame = setmetatable({p=Vector3.new(10,0,0)}, {__mul=function(a) return a end})
+    local part = {CFrame=frame,IsA=function(_,kind) return kind == "BasePart" end}
+    local character = {HumanoidRootPart=part,Humanoid={Health=100,MaxHealth=100}}
+    character[rig or "UpperTorso"] = part
+    function character:FindFirstChild(name) return self[name] end
+    function character:FindFirstChildOfClass(name) return self[name] end
+    return setmetatable({instance={Character=character}}, {__index=player}), character
+end
+test("ESP accepts complete R15",function()
+    local object=makeESP();local ok,data=object:Check();assert(ok and data.healthfactor==1 and data.distance==10)
+end)
+test("ESP supports R6 torso",function() local object=makeESP("Torso");assert(object:Check()) end)
+test("ESP skips partially loaded torso",function()
+    local object,char=makeESP();char.UpperTorso=nil;assert(object:Check()==false)
+end)
+test("ESP skips missing root",function()
+    local object,char=makeESP();char.HumanoidRootPart=nil;assert(object:Check()==false)
+end)
+test("ESP skips respawning character",function()
+    local object=makeESP();object.instance.Character=nil;assert(object:Check()==false)
+end)
+test("ESP skips missing humanoid",function()
+    local object,char=makeESP();char.Humanoid=nil;assert(object:Check()==false)
+end)
+test("ESP avoids zero max health",function()
+    local object,char=makeESP();char.Humanoid.MaxHealth=0;assert(object:Check()==false)
+end)
+test("ESP skips missing camera",function()
+    local object=makeESP();local camera=Workspace.CurrentCamera;Workspace.CurrentCamera=nil
+    assert(object:Check()==false);Workspace.CurrentCamera=camera
+end)
+test("ESP hides off-screen character",function()
+    local object=makeESP();visible=false;assert(object:Check()==false);visible=true
+end)
 print(tostring(count).." regression checks passed")

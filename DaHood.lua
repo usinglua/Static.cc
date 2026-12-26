@@ -66,7 +66,7 @@ end)
 
 
 
-local Psalms = {
+local Static = {
     Tech = {
         Enabled = false,
         AutoPrediction = false,
@@ -128,7 +128,7 @@ MacroDanceDelay = 0.300,
     }
 }
 
-Psalms.Tech.SelectedPart = Psalms.Tech.RealPart
+Static.Tech.SelectedPart = Static.Tech.RealPart
 
 
 
@@ -216,6 +216,44 @@ local LocalPlayer = cloneref(Players.LocalPlayer)
 local Camera = cloneref(Workspace.CurrentCamera)
 
 local TargBindEnabled, TargetPlr, TargResolvePos = true, nil, nil
+
+local StaticRuntime = {
+    players = Players:GetPlayers(), friends = {},
+    resolverPart = nil, resolverPosition = nil, resolverTime = 0,
+    resolverVelocity = Vector3.zero, frame = 0, predictedFrame = -1,
+    predictionElapsed = 0, healthElapsed = 0, selectionElapsed = 0,
+    raycast = RaycastParams.new(),
+}
+Players.PlayerAdded:Connect(function(player)
+    table.insert(StaticRuntime.players, player)
+end)
+Players.PlayerRemoving:Connect(function(player)
+    local index = table.find(StaticRuntime.players, player)
+    if index then table.remove(StaticRuntime.players, index) end
+    StaticRuntime.friends[player.UserId] = nil
+    if TargetPlr == player then TargetPlr = nil end
+end)
+function StaticRuntime.isFriend(player)
+    local cached = StaticRuntime.friends[player.UserId]
+    if not cached then
+        cached = {value = false, time = -math.huge}
+        StaticRuntime.friends[player.UserId] = cached
+    end
+    if not cached.pending and os.clock() - cached.time >= 30 then
+        cached.pending = true
+        task.spawn(function()
+            local ok, value = pcall(LocalPlayer.IsFriendsWith, LocalPlayer, player.UserId)
+            if ok then cached.value = value end
+            cached.time, cached.pending = os.clock(), false
+        end)
+    end
+    -- Until the first response arrives, skip unknown players when Friend Check is on.
+    return cached.time == -math.huge or cached.value
+end
+
+RunService.PreSimulation:Connect(function()
+    StaticRuntime.frame += 1
+end)
 local TargHighlight = Instance.new("Highlight")
 
 
@@ -1218,11 +1256,11 @@ local updateTargetHealth = LPH_NO_VIRTUALIZE(function()
         local humanoid = TargetPlr.Character:FindFirstChild("Humanoid")
         if humanoid then
             local currentHealth = humanoid.Health
-            if currentHealth < targetHealth then
+            if targetHealth and currentHealth < targetHealth then
                 local damageDealt = targetHealth - currentHealth
                 local damageText = string.format("%d", math.round(damageDealt))
                 local remainingValue = string.format("%d", math.max(currentHealth, 0))
-                local selectedPart = tostring(Psalms.Tech.SelectedPart)
+                local selectedPart = tostring(Static.Tech.SelectedPart)
 
                 if Hitnotify then
                     local realColor = "#" .. Library.Accent:ToHex()
@@ -1244,7 +1282,7 @@ end)
 
 
 RunService.RenderStepped:Connect(LPH_JIT(function()
-    if TargetAimbot.Enabled and TargBindEnabled and TargetAimbot.Highlight and TargetPlr and TargetPlr.Character and Highlight then
+    if TargetAimbot.Enabled and TargBindEnabled and TargetAimbot.Highlight and TargetPlr and TargetPlr.Character then
         TargHighlight.FillColor = TargetAimbot.HighlightColor1
 TargHighlight.OutlineColor = TargetAimbot.HighlightColor2
 TargHighlight.Adornee = TargetPlr.Character
@@ -1269,7 +1307,7 @@ getgenv().crosshair.spin = false
 
 RunService.PostSimulation:Connect(LPH_JIT(function()
     if getgenv().crosshair.sticky and TargetPlr and TargetPlr.Character then
-        local TargetPart = TargetPlr.Character:FindFirstChild(Psalms.Tech.SelectedPart)
+        local TargetPart = TargetPlr.Character:FindFirstChild(Static.Tech.SelectedPart)
         if TargetPart then
             local Position = Camera:WorldToViewportPoint(TargetPart.Position)
             getgenv().crosshair.mode = 'custom'
@@ -1283,57 +1321,56 @@ RunService.PostSimulation:Connect(LPH_JIT(function()
 end))
 
 local TargetFuturePosition = LPH_NO_VIRTUALIZE(function()
-    local selectedPart = Psalms.Tech.SelectedPart
-    local targetPart = TargetPlr.Character[selectedPart]
-
-    if targetPart then
-        local currentTick = tick()
-        local currentPos = targetPart.CFrame
-
-        local velocity = Vector3.new(0, 0, 0)
-        
-        if Psalms.Tech.ResolverEnabled then
-            if Psalms.Tech.RESOLVER == "Recalculate" then
-                if lastPos then
-                    local delta = currentTick - lastTick
-                    if delta > 0 then
-                        local positionDifference = currentPos - lastPos
-                        velocity = positionDifference / delta
-                    end
-                end
-                lastPos = currentPos
-                lastTick = currentTick
-            elseif Psalms.Tech.RESOLVER == "MoveDirection" then
-                velocity = TargetPlr.Character.Humanoid.MoveDirection * TargetPlr.Character.Humanoid.WalkSpeed
-            elseif Psalms.Tech.RESOLVER == "LookVector" then
-                velocity = targetPart.CFrame.LookVector * Psalms.Tech.HorizontalPrediction * 1.5
+    local character = TargetPlr and TargetPlr.Character
+    local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+    local part = character and (character:FindFirstChild(Static.Tech.SelectedPart)
+        or character:FindFirstChild(Static.Tech.RealPart))
+    if not humanoid or humanoid.Health <= 0 or not part or not part:IsA("BasePart") then
+        StaticRuntime.resolverPart = nil
+        StaticRuntime.predictedFrame = -1
+        return nil
+    end
+    if StaticRuntime.predictedFrame == StaticRuntime.frame and StaticRuntime.resolverPart == part then
+        return StaticRuntime.predictedPosition
+    end
+    local now, position = os.clock(), part.Position
+    local velocity = part.AssemblyLinearVelocity
+    if StaticRuntime.resolverPart ~= part then
+        StaticRuntime.resolverPosition = nil
+        StaticRuntime.resolverVelocity = velocity
+    end
+    if Static.Tech.ResolverEnabled then
+        if Static.Tech.RESOLVER == "Recalculate" then
+            local delta = now - StaticRuntime.resolverTime
+            if StaticRuntime.resolverPosition and delta >= 1 / 240 then
+                StaticRuntime.resolverVelocity = (position - StaticRuntime.resolverPosition) / delta
             end
-        else
-            velocity = targetPart.AssemblyLinearVelocity
-        end
-
-        local horizontalPrediction = Psalms.Tech.HorizontalPrediction
-        local verticalPrediction = Psalms.Tech.VerticalPrediction
-        local jumpOffset = Psalms.Tech.jumpoffset or 0
-
-        if Psalms.Tech.UseVertical then
-            return Vector3.new(
-                currentPos.X + (velocity.X / horizontalPrediction),
-                currentPos.Y + (velocity.Y / verticalPrediction),
-                currentPos.Z + (velocity.Z / horizontalPrediction)
-            ) + Vector3.new(0, Psalms.Tech.jumpoffset, 0)
-        else
-                       return Vector3.new(
-                currentPos.X + (velocity.X * horizontalPrediction),
-                currentPos.Y + (velocity.Y * verticalPrediction),
-                currentPos.Z + (velocity.Z * horizontalPrediction)
-            ) + Vector3.new(0, Psalms.Tech.jumpoffset, 0)
+            velocity = StaticRuntime.resolverVelocity
+        elseif Static.Tech.RESOLVER == "MoveDirection" then
+            local movement = humanoid.MoveDirection * humanoid.WalkSpeed
+            velocity = Vector3.new(movement.X, velocity.Y, movement.Z)
+        elseif Static.Tech.RESOLVER == "LookVector" then
+            velocity = part.CFrame.LookVector * humanoid.WalkSpeed
         end
     end
-
-    return nil
+    StaticRuntime.resolverPart = part
+    if not StaticRuntime.resolverPosition or now - StaticRuntime.resolverTime >= 1 / 240 then
+        StaticRuntime.resolverPosition, StaticRuntime.resolverTime = position, now
+    end
+    local horizontal = tonumber(Static.Tech.HorizontalPrediction) or 0.1
+    local vertical = tonumber(Static.Tech.VerticalPrediction) or 0.1
+    if Static.Tech.UseVertical then
+        horizontal = math.abs(horizontal) > 0.0001 and 1 / horizontal or 0
+        vertical = math.abs(vertical) > 0.0001 and 1 / vertical or 0
+    end
+    local predicted = position + Vector3.new(velocity.X * horizontal,
+        velocity.Y * vertical + (tonumber(Static.Tech.jumpoffset) or 0), velocity.Z * horizontal)
+    if predicted.X ~= predicted.X or predicted.Y ~= predicted.Y or predicted.Z ~= predicted.Z
+        or math.abs(predicted.X) == math.huge or math.abs(predicted.Y) == math.huge
+        or math.abs(predicted.Z) == math.huge then return nil end
+    StaticRuntime.predictedPosition, StaticRuntime.predictedFrame = predicted, StaticRuntime.frame
+    return predicted
 end)
-
 
 local NEWFrame = LPH_NO_VIRTUALIZE(function()
     local targetPosition = TargetPlr.Character.HumanoidRootPart.Position
@@ -2038,11 +2075,11 @@ function esp.NewPlayer(player_instance)
     end
 
     table.sort(player.drawings.text, function(a,b)
-        return a[2].order < a[2].order
+        return a[2].order < b[2].order
     end)
 
     table.sort(player.drawings.bar, function(a,b)
-        return a[2].order < a[2].order
+        return a[2].order < b[2].order
     end)
 
     
@@ -2054,7 +2091,7 @@ end
 game:GetService('RunService').PreRender:Connect(function(delta)
     if esp.AutoStep then
         for i, player in next, players do
-            player:Step(delta)
+            if player.instance.Parent then player:Step(delta) end
         end
     end
 end)
@@ -2065,6 +2102,14 @@ end
 
 game.Players.PlayerAdded:Connect(function(new_player)
     esp.NewPlayer(new_player)
+end)
+Players.PlayerRemoving:Connect(function(leaving)
+    for index = #players, 1, -1 do
+        if players[index].instance == leaving then
+            players[index].remove_esp()
+            table.remove(players, index)
+        end
+    end
 end)
 
 
@@ -2128,18 +2173,18 @@ end))
 
 
 
-if game.PlaceId == 9825515356 or game.PlaceId == 2788229376 then
-    Psalms.Tech.LockType = "Index"
+if game.PlaceId == 9825515356 then
+    Static.Tech.LockType = "Index"
 else
-    Psalms.Tech.LockType = "Namecall"
+    Static.Tech.LockType = "Namecall"
 end
 
 local lastPosition = nil
 
 RunService.RenderStepped:Connect(LPH_JIT(function()
 
-   if TargetPlr and TargetPlr.Character and 
-       game.Players.LocalPlayer.Character:FindFirstChild("HumanoidRootPart") and 
+   if TargetPlr and TargetPlr.Character and LocalPlayer.Character and
+       LocalPlayer.Character:FindFirstChild("HumanoidRootPart") and
        TargetPlr.Character:FindFirstChild("HumanoidRootPart") then
 
         if TargetAimbot.CSync.Enabled and not TargetAimbot.CSync.Visualize then
@@ -2148,7 +2193,8 @@ RunService.RenderStepped:Connect(LPH_JIT(function()
             game.Players.LocalPlayer.Character.HumanoidRootPart.CFrame = SigmaCFrame
             lastPosition = TargetPlr.Character.HumanoidRootPart.Position
         end
-    elseif not TargetPlr and lastPosition then
+    elseif not TargetPlr and lastPosition and LocalPlayer.Character
+        and LocalPlayer.Character:FindFirstChild("HumanoidRootPart") then
         game.Players.LocalPlayer.Character.HumanoidRootPart.CFrame = CFrame.new(lastPosition)
         lastPosition = nil
     end
@@ -2156,112 +2202,120 @@ end))
    
 
 
-Psalms.Tech.RESOLVER = "MoveDirection"
+Static.Tech.RESOLVER = "MoveDirection"
 
-local lastTick = tick()
-local lastPos = nil
+-- Resolver history is local to StaticRuntime and resets on target changes.
 
-if game.PlaceId == 9825515356 then
-    local LocalFramework = LocalPlayer.PlayerGui:WaitForChild("Framework")
-    local FrameworkEnvironment
-
-    if LocalFramework then
-        FrameworkEnvironment = getsenv(LocalFramework)
-    end
-
-    RunService.PostSimulation:Connect(function(DeltaTime)
-        if Psalms.Tech.Enabled and Psalms.Tech.LockType == "Index" and FrameworkEnvironment and TargetPlr then
-            FrameworkEnvironment._G.MOUSE_POSITION = TargetFuturePosition()
-        end
-    end)
-else
-    local Hooks = {}
-    local mouse = game.Players.LocalPlayer:GetMouse()
-        Hooks[1] = hookmetamethod(mouse, "__index", newcclosure(function(self, index)
-            if index == "Hit" and Psalms.Tech.LockType == "Index" and Psalms.Tech.Enabled and TargetPlr and TargetPlr.Character and Psalms.Tech.SelectedPart then
-                local TargetFuturePosition = TargetFuturePosition()
-                if TargetFuturePosition then
-                    return CFrame.new(TargetFuturePosition)
+-- Hooks fail independently: an unavailable Index hook must not abort the UI.
+StaticRuntime.mouse = LocalPlayer:GetMouse()
+if game.PlaceId == 9825515356 and type(getsenv) == "function" then
+    task.spawn(function()
+        local framework = LocalPlayer.PlayerGui:WaitForChild("Framework", 10)
+        if not framework then return end
+        local ok, environment = pcall(getsenv, framework)
+        if not ok or type(environment) ~= "table" then return end
+        RunService.PostSimulation:Connect(function()
+            if Static.Tech.Enabled and Static.Tech.LockType == "Index" then
+                local position = TargetFuturePosition()
+                if position and type(environment._G) == "table" then
+                    environment._G.MOUSE_POSITION = position
                 end
             end
-            return Hooks[1](self, index)
+        end)
+    end)
+end
+StaticRuntime.wrap = type(newcclosure) == "function" and newcclosure or function(callback) return callback end
+if type(hookmetamethod) == "function" then
+    local previousIndex
+    local ok, err = pcall(function()
+        previousIndex = hookmetamethod(game, "__index", StaticRuntime.wrap(function(self, key)
+            if self == StaticRuntime.mouse and key == "Hit"
+                and Static.Tech.Enabled and Static.Tech.LockType == "Index" then
+                local position = TargetFuturePosition()
+                if position then return CFrame.new(position) end
+            end
+            return previousIndex(self, key)
         end))
-    end
-
-
-
-
-local  Argumen = {"UpdateMousePos", "GetMousePos", "MousePos", "MOUSE", "MousePosUpdate", "UpdateMousePosI2", "UpdateMousePosI",  "UpdateAim"}
-
+    end)
+    if not ok then warn("Static.cc: Index hook unavailable: " .. tostring(err)) end
+end
 
 local Argument
-local mt = getrawmetatable(game)
-local old = mt.__namecall
-setreadonly(mt, false)
-
-mt.__namecall = newcclosure(function(...)
-    local args = {...}
-    local method = getnamecallmethod()
-
-    if Psalms.Tech.Enabled and Psalms.Tech.LockType == "Namecall" then
-        if TargetPlr and TargetPlr.Character and method == "FireServer" then
-            for _, methodName in ipairs(Argumen) do
-                if args[2] == methodName then
-                    Argument = methodName
-                    if not Psalms.Tech.AntiAimViewer then
-                        args[3] = TargetFuturePosition()
-                        return old(unpack(args))
-                    end
+StaticRuntime.aimCommands = {
+    UpdateMousePos = true, GetMousePos = true, MousePos = true, MOUSE = true,
+    MousePosUpdate = true, UpdateMousePosI2 = true, UpdateMousePosI = true, UpdateAim = true,
+}
+function StaticRuntime.installNamecall()
+    if type(getnamecallmethod) ~= "function" then return false end
+    local previous
+    local callback = StaticRuntime.wrap(function(self, ...)
+        -- No argument table or command scan on unrelated calls.
+        if getnamecallmethod() == "FireServer" then
+            local command = select(1, ...)
+            if type(command) == "string" and StaticRuntime.aimCommands[command] then
+                Argument = command
+                if Static.Tech.Enabled and Static.Tech.LockType == "Namecall"
+                    and not Static.Tech.AntiAimViewer then
+                    local position = TargetFuturePosition()
+                    if position then return previous(self, command, position, select(3, ...)) end
                 end
             end
         end
+        return previous(self, ...)
+    end)
+    if type(hookmetamethod) == "function" then
+        previous = hookmetamethod(game, "__namecall", callback)
+    elseif type(getrawmetatable) == "function" and type(setreadonly) == "function" then
+        local metatable = getrawmetatable(game)
+        previous = metatable.__namecall
+        setreadonly(metatable, false)
+        metatable.__namecall = callback
+        setreadonly(metatable, true)
+    else
+        return false
     end
+    return true
+end
+local hookOK, hookInstalled = pcall(StaticRuntime.installNamecall)
+if not hookOK or not hookInstalled then
+    warn("Static.cc: Namecall hook unavailable in this executor")
+end
 
-    return old(...)
-end)
-
-setreadonly(mt, true)
-
-
--- Legit
-
-for _, Value in pairs(game.ReplicatedStorage:GetChildren()) do
-    if Value.Name == "MainEvent" or Value.Name == "Bullets" or 
-       Value.Name == ".gg/untitledhood" or Value.Name == "Remote" or 
-       Value.Name == "MAINEVENT" then
-        MainEvent = Value
-        break 
+for _, value in ipairs(ReplicatedStorage:GetChildren()) do
+    if value:IsA("RemoteEvent") and (value.Name == "MainEvent" or value.Name == "Bullets"
+        or value.Name == ".gg/untitledhood" or value.Name == "Remote" or value.Name == "MAINEVENT") then
+        MainEvent = value
+        break
     end
 end
 
-
-
-local function CharAdded()
-    if Character then
-        Character.ChildAdded:Connect(function(tool)
-            if tool:IsA("Tool") then
-                tool.Activated:Connect(function()
-                    if MainEvent and Argument then
-                        if Psalms.Tech.Enabled and TargetPlr and TargetPlr.Character and Psalms.Tech.AntiAimViewer then
-                            local AimPosition = TargetFuturePosition()
-                            MainEvent:FireServer(Argument, AimPosition)
-                        end
-                    end
-                end)
+StaticRuntime.toolConnections = {}
+function StaticRuntime.bindCharacter(character)
+    if StaticRuntime.childAdded then StaticRuntime.childAdded:Disconnect() end
+    if StaticRuntime.childRemoved then StaticRuntime.childRemoved:Disconnect() end
+    for tool, connection in pairs(StaticRuntime.toolConnections) do
+        connection:Disconnect()
+        StaticRuntime.toolConnections[tool] = nil
+    end
+    local function bind(tool)
+        if not tool:IsA("Tool") or StaticRuntime.toolConnections[tool] then return end
+        StaticRuntime.toolConnections[tool] = tool.Activated:Connect(function()
+            if Static.Tech.Enabled and Static.Tech.LockType == "Namecall" and Static.Tech.AntiAimViewer
+                and MainEvent and Argument then
+                local position = TargetFuturePosition()
+                if position then MainEvent:FireServer(Argument, position) end
             end
         end)
     end
+    StaticRuntime.childAdded = character.ChildAdded:Connect(bind)
+    StaticRuntime.childRemoved = character.ChildRemoved:Connect(function(tool)
+        local connection = StaticRuntime.toolConnections[tool]
+        if connection then connection:Disconnect(); StaticRuntime.toolConnections[tool] = nil end
+    end)
+    for _, tool in ipairs(character:GetChildren()) do bind(tool) end
 end
-
-LocalPlayer.CharacterAdded:Connect(function(newchar)
-    Character = newchar
-    CharAdded()
-end)
-
-if LocalPlayer.Character then
-    Character = LocalPlayer.Character
-    CharAdded()
-end
+LocalPlayer.CharacterAdded:Connect(StaticRuntime.bindCharacter)
+if LocalPlayer.Character then StaticRuntime.bindCharacter(LocalPlayer.Character) end
 
 local players = game:GetService("Players")
 local client = players.LocalPlayer
@@ -2270,7 +2324,7 @@ local AutoShoot = LPH_NO_VIRTUALIZE(function()
     if TargetPlr then
         local character = client.Character
         if character then
-            if TargetPlr.Character:FindFirstChildOfClass("ForceField") then
+            if not TargetPlr.Character or TargetPlr.Character:FindFirstChildOfClass("ForceField") then
                 return
             end
             
@@ -2303,11 +2357,15 @@ e.Adornee = adorneePart
 e.Parent = workspace
 
 RunService.RenderStepped:Connect(LPH_JIT(function()
-    if TargetPlr and TargetPlr.Character and Psalms.Tech.VelocityDot and TargetPlr.Character:FindFirstChild(Psalms.Tech.SelectedPart) then
+    if TargetPlr and TargetPlr.Character and Static.Tech.VelocityDot and TargetPlr.Character:FindFirstChild(Static.Tech.SelectedPart) then
         local pos = TargetFuturePosition()
-        adorneePart.Transparency = 0
-        adorneePart.Position = pos
-        e.Enabled = true
+        if pos then
+            adorneePart.Transparency = 0
+            adorneePart.Position = pos
+            e.Enabled = true
+        else
+            e.Enabled = false
+        end
     else
         adorneePart.Position = Vector3.new(0, 0, 0)
         adorneePart.Transparency = 1
@@ -2315,52 +2373,23 @@ RunService.RenderStepped:Connect(LPH_JIT(function()
     end
 end)) 
 
-local targetSigm99928 = Psalms.Tech.ShootDelay 
+local targetSigm99928 = Static.Tech.ShootDelay
 local targetSigmaPOBALLs = nil
-local Shot2ing = false
 
-local checkTarget = LPH_NO_VIRTUALIZE(function() 
-    if TargetPlr and TargetPlr.Character then
-        local humanoid = TargetPlr.Character:FindFirstChildOfClass("Humanoid")
-        local humanoidRootPart = TargetPlr.Character:FindFirstChild("HumanoidRootPart")
-
-        if humanoid and humanoidRootPart then
-            local SigmaAir = humanoid:GetState() == Enum.HumanoidStateType.Freefall
-
-            if SigmaAir and Psalms.Tech.AutoAir then
-                if not targetSigmaPOBALLs then
-                    targetSigmaPOBALLs = tick()
-                else
-                    local airDuration = tick() - targetSigmaPOBALLs
-                    if airDuration >= targetSigm99928 then
-                        if not Shot2ing then
-                            Shot2ing = true
-                            while TargetPlr and TargetPlr.Character and SigmaAir do
-                                AutoShoot()
-                                task.wait(0.00001)
-
-                                SigmaAir = humanoid:GetState() == Enum.HumanoidStateType.Freefall
-
-                                if not SigmaAir then
-                                    Shot2ing = false
-                                    targetSigmaPOBALLs = nil
-                                    break
-                                end
-                            end
-                            Shot2ing = false
-                        end
-                    end
-                end
-            else
-                targetSigmaPOBALLs = nil
-                Shot2ing = false
-            end
-        end
+local checkTarget = LPH_NO_VIRTUALIZE(function()
+    local character = TargetPlr and TargetPlr.Character
+    local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+    if not Static.Tech.AutoAir or not humanoid or humanoid.Health <= 0
+        or humanoid:GetState() ~= Enum.HumanoidStateType.Freefall then
+        targetSigmaPOBALLs, StaticRuntime.airTarget = nil, nil
+        return
     end
+    local now = os.clock()
+    if StaticRuntime.airTarget ~= TargetPlr or not targetSigmaPOBALLs then
+        targetSigmaPOBALLs, StaticRuntime.airTarget = now, TargetPlr
+    end
+    if now - targetSigmaPOBALLs >= (tonumber(targetSigm99928) or 0.22) then AutoShoot() end
 end)
-
-
-
 
 local function isPlayerOnSameTeam(player)
     if not player.Team or not LocalPlayer.Team then
@@ -2371,23 +2400,14 @@ local function isPlayerOnSameTeam(player)
 end
 
 local function BehindWall(player)
-    if not player or player == game.Players.LocalPlayer or not player.Character then
-        return true
-    end
-
-    local targetPart = player.Character:FindFirstChild("HumanoidRootPart")
-    if not targetPart then
-        return true
-    end
-
-    local origin = workspace.CurrentCamera.CFrame.Position
-    local direction = (targetPart.Position - origin).unit * (targetPart.Position - origin).magnitude
-    local raycastParams = RaycastParams.new()
-    raycastParams.FilterDescendantsInstances = {game.Players.LocalPlayer.Character, player.Character}
-    raycastParams.FilterType = Enum.RaycastFilterType.Blacklist
-
-    local raycastResult = workspace:Raycast(origin, direction, raycastParams)
-    return raycastResult and raycastResult.Instance ~= nil
+    local character = player and player.Character
+    local targetPart = character and character:FindFirstChild("HumanoidRootPart")
+    local camera = Workspace.CurrentCamera
+    if not targetPart or not camera or player == LocalPlayer then return true end
+    StaticRuntime.raycast.FilterDescendantsInstances = {LocalPlayer.Character or camera, character}
+    StaticRuntime.raycast.FilterType = Enum.RaycastFilterType.Exclude
+    local origin = camera.CFrame.Position
+    return Workspace:Raycast(origin, targetPart.Position - origin, StaticRuntime.raycast) ~= nil
 end
 
 local function isPlayerKO(player)
@@ -2465,8 +2485,11 @@ local calculate = LPH_NO_VIRTUALIZE(function(Ping)
     return (Ping / 1000) + 0.037
 end)
 
-local updatePredictionValue = LPH_NO_VIRTUALIZE(function() 
-    local pg = tonumber(string.split(game:GetService("Stats").Network.ServerStatsItem["Data Ping"]:GetValueString(), '(')[1])
+local updatePredictionValue = LPH_NO_VIRTUALIZE(function()
+    if not Static.Tech.AutoPrediction and not Static.Tech.CamAutoprediction then return end
+    local pingItem = Stats.Network.ServerStatsItem:FindFirstChild("Data Ping")
+    local pg = pingItem and tonumber(pingItem:GetValueString():match("[%d%.]+"))
+    if not pg then return end
     
     local function fiCl(tb)
         local clVa, clDi = nil, math.huge
@@ -2477,39 +2500,40 @@ local updatePredictionValue = LPH_NO_VIRTUALIZE(function()
         return clVa
     end
 
-    if Psalms.Tech.CamAutoprediction then
+    if Static.Tech.CamAutoprediction then
         local clVa = fiCl(sigma_table)
         if clVa then
-            Psalms.Tech.CamPrediction1, Psalms.Tech.CamPrediction2 = clVa, clVa
+            Static.Tech.CamPrediction1, Static.Tech.CamPrediction2 = clVa, clVa
         end
     end
 
-    if pg and Psalms.Tech.AutoPrediction then
-        local mo, clVa = Psalms.Tech.APMODE
+    if pg and Static.Tech.AutoPrediction then
+        local mo, clVa = Static.Tech.APMODE
         if mo == "Default" or mo == "Sets Based" then
             clVa = fiCl(mo == "Sets Based" and predictionTable or sigma_table)
             if clVa then
-                Psalms.Tech.HorizontalPrediction, Psalms.Tech.VerticalPrediction = clVa, clVa * (mo == "Sets Based" and 0.910 or 1)
+                Static.Tech.HorizontalPrediction, Static.Tech.VerticalPrediction = clVa, clVa * (mo == "Sets Based" and 0.910 or 1)
             end
         elseif mo == "Math Based" then
             local function gePr(fa, ad) 
     return fa * math.log(pg + 1) + ad 
 end
-Psalms.Tech.HorizontalPrediction = gePr(0.105, -0.342665)
-Psalms.Tech.VerticalPrediction = gePr(0.1, -0.3405)
+Static.Tech.HorizontalPrediction = gePr(0.105, -0.342665)
+Static.Tech.VerticalPrediction = gePr(0.1, -0.3405)
         elseif mo == "Calculate" then
             local calcValue = calculate(pg)
-            Psalms.Tech.HorizontalPrediction, Psalms.Tech.VerticalPrediction = calcValue, calcValue
+            Static.Tech.HorizontalPrediction, Static.Tech.VerticalPrediction = calcValue, calcValue
         end
     end
 end)
 
 local  LookAtPlayer = LPH_NO_VIRTUALIZE(function(tg)
-    local lc = game.Players.LocalPlayer.Character or game.Players.LocalPlayer.CharacterAdded:Wait()
+    local lc = LocalPlayer.Character
+    if not lc then return end
     local lrp, lh = lc:FindFirstChild("HumanoidRootPart"), lc:FindFirstChildOfClass("Humanoid")
 
     if lh and lrp then
-        if Psalms.Tech and Psalms.Tech.LookAt and not Psalms.Tech.Macroing then
+        if Static.Tech and Static.Tech.LookAt and not Static.Tech.Macroing then
             if tg and tg.Character then
                 local trp, th = tg.Character:FindFirstChild("HumanoidRootPart"), tg.Character:FindFirstChildOfClass("Humanoid")
 
@@ -2530,26 +2554,25 @@ local  LookAtPlayer = LPH_NO_VIRTUALIZE(function(tg)
 end) 
 
 local ViewTarget = LPH_NO_VIRTUALIZE(function()
-    if TargetPlr and TargetPlr.Character and Psalms.Tech.ViewAt then
-        Camera.CameraSubject = TargetPlr.Character.Humanoid
-    elseif not TargetAimbot.CSync.Visualize and not TargetPlr and not  Psalms.Tech.ViewAt and LocalPlayer.Character:FindFirstChild("Humanoid") then
-        Camera.CameraSubject = LocalPlayer.Character.Humanoid
+    local character = Static.Tech.ViewAt and TargetPlr and TargetPlr.Character or LocalPlayer.Character
+    local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+    if humanoid and (Static.Tech.ViewAt or not TargetAimbot.CSync.Visualize) then
+        Camera.CameraSubject = humanoid
     end
-end) 
-
+end)
 
 local inAir = LPH_NO_VIRTUALIZE(function()
     if TargetPlr and TargetPlr.Character and TargetPlr.Character:FindFirstChild("Humanoid") then
         local state = TargetPlr.Character.Humanoid:GetState()
 
         if state == Enum.HumanoidStateType.Freefall then
-            Psalms.Tech.jumpoffset = Psalms.Tech.jumpoffset3
-                Psalms.Tech.SelectedPart = Psalms.Tech.AirPart
+            Static.Tech.jumpoffset = Static.Tech.jumpoffset3
+                Static.Tech.SelectedPart = Static.Tech.AirPart
         elseif state == Enum.HumanoidStateType.Jumping then
-            Psalms.Tech.jumpoffset = Psalms.Tech.jumpoffset2
+            Static.Tech.jumpoffset = Static.Tech.jumpoffset2
         else
-            Psalms.Tech.SelectedPart = Psalms.Tech.RealPart
-            Psalms.Tech.jumpoffset = 0
+            Static.Tech.SelectedPart = Static.Tech.RealPart
+            Static.Tech.jumpoffset = 0
         end
     end
 end)
@@ -2557,12 +2580,9 @@ end)
 
 
 local function autospam()
-    if Psalms.Tech.AutoShoot and LocalPlayer.Character:FindFirstChildWhichIsA("Tool") then
-        if  not TargetPlr.Character:FindFirstChildOfClass("ForceField") then
-            LocalPlayer.Character:FindFirstChildOfClass("Tool"):Activate()
-        end
-    end
+    if Static.Tech.AutoShoot then AutoShoot() end
 end
+
 
 function shoott() 
     if LocalPlayer.Character:FindFirstChildWhichIsA("Tool") then
@@ -2573,19 +2593,25 @@ end
 
 
 
-RunService.Stepped:Connect(LPH_JIT(function()
+RunService.Stepped:Connect(LPH_JIT(function(_, deltaTime)
+    StaticRuntime.predictedFrame = -1
+    inAir()
     checkTarget()
-    updateTargetHealth()
-updatePredictionValue()
-autospam()
-LookAtPlayer(TargetPlr)
-  inAir()
- ViewTarget()
+    autospam()
+    StaticRuntime.healthElapsed += deltaTime
+    if StaticRuntime.healthElapsed >= 0.05 then
+        StaticRuntime.healthElapsed = 0
+        updateTargetHealth()
+    end
+    StaticRuntime.predictionElapsed += deltaTime
+    if StaticRuntime.predictionElapsed >= 0.25 then
+        StaticRuntime.predictionElapsed = 0
+        updatePredictionValue()
+    end
+    if Static.Tech.LookAt then LookAtPlayer(TargetPlr) end
+    if Static.Tech.ViewAt or StaticRuntime.wasViewing then ViewTarget() end
+    StaticRuntime.wasViewing = Static.Tech.ViewAt
 end))
-
-
-
-
 
 local Lighting = game:GetService("Lighting")
 
@@ -2680,47 +2706,47 @@ end
 
 
 RunService.Heartbeat:Connect(LPH_JIT(function()
-    if Psalms.Tech.Camera and TargetPlr and TargetPlr.Character and Psalms.Tech.SelectedPart then
-        if TargetPlr.Character[Psalms.Tech.SelectedPart] then
+    if Static.Tech.Camera and TargetPlr and TargetPlr.Character and Static.Tech.SelectedPart then
+        if TargetPlr.Character[Static.Tech.SelectedPart] then
 
 
 
-            Psalms.Tech.velocity = Psalms.Tech.CamResolverEnabled 
+            Static.Tech.velocity = Static.Tech.CamResolverEnabled
                 and Recalculate(TargetPlr.Character) 
-                or TargetPlr.Character[Psalms.Tech.SelectedPart].AssemblyLinearVelocity
+                or TargetPlr.Character[Static.Tech.SelectedPart].AssemblyLinearVelocity
 
-            Psalms.Tech.targetPosition = Psalms.Tech.UseExternal 
+            Static.Tech.targetPosition = Static.Tech.UseExternal
                 and Vector3.new(
-                    TargetPlr.Character[Psalms.Tech.SelectedPart].Position.X + (Psalms.Tech.velocity.X / Psalms.Tech.CamPrediction1),
-                    TargetPlr.Character[Psalms.Tech.SelectedPart].Position.Y + (Psalms.Tech.velocity.Y / Psalms.Tech.CamPrediction2),
-                    TargetPlr.Character[Psalms.Tech.SelectedPart].Position.Z + (Psalms.Tech.velocity.Z / Psalms.Tech.CamPrediction1)
+                    TargetPlr.Character[Static.Tech.SelectedPart].Position.X + (Static.Tech.velocity.X / Static.Tech.CamPrediction1),
+                    TargetPlr.Character[Static.Tech.SelectedPart].Position.Y + (Static.Tech.velocity.Y / Static.Tech.CamPrediction2),
+                    TargetPlr.Character[Static.Tech.SelectedPart].Position.Z + (Static.Tech.velocity.Z / Static.Tech.CamPrediction1)
                 )
                 or Vector3.new(
-                    TargetPlr.Character[Psalms.Tech.SelectedPart].Position.X + (Psalms.Tech.velocity.X * Psalms.Tech.CamPrediction1),
-                    TargetPlr.Character[Psalms.Tech.SelectedPart].Position.Y + (Psalms.Tech.velocity.Y * Psalms.Tech.CamPrediction2),
-                    TargetPlr.Character[Psalms.Tech.SelectedPart].Position.Z + (Psalms.Tech.velocity.Z * Psalms.Tech.CamPrediction1)
+                    TargetPlr.Character[Static.Tech.SelectedPart].Position.X + (Static.Tech.velocity.X * Static.Tech.CamPrediction1),
+                    TargetPlr.Character[Static.Tech.SelectedPart].Position.Y + (Static.Tech.velocity.Y * Static.Tech.CamPrediction2),
+                    TargetPlr.Character[Static.Tech.SelectedPart].Position.Z + (Static.Tech.velocity.Z * Static.Tech.CamPrediction1)
                 )
 
-if Psalms.Tech.CamWallCheck and BehindWall(TargetPlr) then
+if Static.Tech.CamWallCheck and BehindWall(TargetPlr) then
                 return
             end
 
-            if Psalms.Tech.CAMKo and isPlayerKO(TargetPlr) then
+            if Static.Tech.CAMKo and isPlayerKO(TargetPlr) then
                 return
             end
 
             Camera.CFrame = Camera.CFrame:Lerp(
-                CFrame.new(Camera.CFrame.Position, Psalms.Tech.targetPosition), 
-                Psalms.Tech.smoothness or 0.1, 
-                Enum.EasingStyle[Psalms.Tech.easingStyle], 
-                Enum.EasingDirection[Psalms.Tech.easingDirection]
+                CFrame.new(Camera.CFrame.Position, Static.Tech.targetPosition),
+                Static.Tech.smoothness or 0.1,
+                Enum.EasingStyle[Static.Tech.easingStyle],
+                Enum.EasingDirection[Static.Tech.easingDirection]
             )
         end
     end
 end))
 
 LocalPlayer.Character:WaitForChild("Humanoid").StateChanged:Connect(function(old, new)
-    if Psalms.Tech.JumpBreak and new == Enum.HumanoidStateType.Freefall then
+    if Static.Tech.JumpBreak and new == Enum.HumanoidStateType.Freefall then
         task.wait(0.17)
         LocalPlayer.Character.HumanoidRootPart.Velocity = Vector3.new(0, -15, 0)
     end
@@ -2819,7 +2845,7 @@ local connection
 
 local tool_activated = function(character)
     character.ChildAdded:Connect(function(child)
-        if Psalms.Tech.bool_at_tp then
+        if Static.Tech.bool_at_tp then
             if child:IsA("Tool") then
                 connection = child.Activated:Connect(function()
                     bool_at_tp_tool(child)
@@ -2847,11 +2873,11 @@ tool_activated(LocalPlayer.Character)
 RunService.Heartbeat:Connect(LPH_JIT(function()
    updateBreatheEffect()
 
- if Psalms.Tech.cframespeedtoggle and game.Players.LocalPlayer.Character:FindFirstChild("Humanoid") then
+ if Static.Tech.cframespeedtoggle and game.Players.LocalPlayer.Character:FindFirstChild("Humanoid") then
         local humanoidRootPart = game.Players.LocalPlayer.Character.HumanoidRootPart
         local moveDirection = game.Players.LocalPlayer.Character.Humanoid.MoveDirection
         
-        humanoidRootPart.CFrame = humanoidRootPart.CFrame + moveDirection * (Psalms.Tech.speedvalue / 0.5)
+        humanoidRootPart.CFrame = humanoidRootPart.CFrame + moveDirection * (Static.Tech.speedvalue / 0.5)
     end
 end)) 
 
@@ -3095,14 +3121,11 @@ mouse.Move:Connect(function()
     end
 end)
 
-local RotateThisDick = 4
-
-spawn(function()
-    while true do
-        gradient.Rotation = gradient.Rotation + RotateThisDick
-        UpdateStrokeColor()
-        task.wait(0.01)
-    end
+local RotateThisDick = 400
+RunService.RenderStepped:Connect(function(deltaTime)
+    if not gradient.Parent then return end
+    gradient.Rotation = (gradient.Rotation + RotateThisDick * deltaTime) % 360
+    UpdateStrokeColor()
 end)
 
 
@@ -3113,43 +3136,43 @@ end)
 
 local function findClosestPlayer()
     local closestPlayer = nil
-    local closestDistance = math.huge
+    local closestDistance = fovRadius * fovRadius
+    local center = Frame.AbsolutePosition + Frame.AbsoluteSize / 2
 
-    for _, Plr in ipairs(Players:GetPlayers()) do
+    for _, Plr in ipairs(StaticRuntime.players) do
         if Plr == Players.LocalPlayer or not Plr.Character or not Plr.Character:FindFirstChild("HumanoidRootPart") then
             continue
         end
 
-if Psalms.Tech.FriendCheck and player:IsFriendsWith(Plr.UserId) then
+if Static.Tech.FriendCheck and StaticRuntime.isFriend(Plr) then
                 continue
             end
 
-if Psalms.Tech.TeamCheck and isPlayerOnSameTeam(Plr) then
+if Static.Tech.TeamCheck and isPlayerOnSameTeam(Plr) then
     continue
 end
 
-            if Psalms.Tech.KOCheck and isPlayerKO(Plr) then
+            if Static.Tech.KOCheck and isPlayerKO(Plr) then
                 continue
             end
 
-            if Psalms.Tech.SeatedCheck and isPlayerSeated(Plr) then
+            if Static.Tech.SeatedCheck and isPlayerSeated(Plr) then
                 continue
             end
 
-            if Psalms.Tech.WallCheck and BehindWall(Plr) then
+            if Static.Tech.WallCheck and BehindWall(Plr) then
                 continue
             end
 
         local targetPart = Plr.Character:FindFirstChild("HumanoidRootPart")
         if targetPart then
-            local screenPos, onScreen = Camera:WorldToViewportPoint(targetPart.Position)
+            local humanoid = Plr.Character:FindFirstChildOfClass("Humanoid")
+            if not humanoid or humanoid.Health <= 0 then continue end
+            local screenPos, onScreen = Workspace.CurrentCamera:WorldToViewportPoint(targetPart.Position)
             if onScreen and (not WallCheck or not BehindWall(Plr)) then
-                local distanceToCenter = (Vector2.new(
-                    Frame.AbsolutePosition.X + Frame.AbsoluteSize.X / 2,
-                    Frame.AbsolutePosition.Y + Frame.AbsoluteSize.Y / 2
-                ) - Vector2.new(screenPos.X, screenPos.Y)).Magnitude
-
-                if distanceToCenter < closestDistance and distanceToCenter <= fovRadius then
+                local dx, dy = center.X - screenPos.X, center.Y - screenPos.Y
+                local distanceToCenter = dx * dx + dy * dy
+                if distanceToCenter < closestDistance then
                     closestPlayer = Plr
                     closestDistance = distanceToCenter
                 end
@@ -3160,12 +3183,17 @@ end
     return closestPlayer
 end
 
-RunService.Heartbeat:Connect(LPH_JIT(function()
-    if Psalms.Tech.SilentMode then
-        TargetPlr = findClosestPlayer()
+RunService.Heartbeat:Connect(LPH_JIT(function(deltaTime)
+    StaticRuntime.selectionElapsed += deltaTime
+    if Static.Tech.SilentMode and StaticRuntime.selectionElapsed >= 0.05 then
+        StaticRuntime.selectionElapsed = 0
+        local nextTarget = findClosestPlayer()
+        local changed = nextTarget ~= TargetPlr
+        TargetPlr = nextTarget
+        if changed then targetHealth = nil end
         if TargetPlr and TargetPlr.Character then
             local playerHumanoid = TargetPlr.Character:FindFirstChild("Humanoid")
-            if playerHumanoid then
+            if playerHumanoid and changed then
                 targetHealth = playerHumanoid.Health
             end
         end
@@ -3180,7 +3208,9 @@ RunService.Heartbeat:Connect(LPH_JIT(function()
             local targetPosition = TargetFuturePosition()
 
 
-            workspace.CurrentCamera.CFrame = CFrame.new(workspace.CurrentCamera.CFrame.Position, targetPosition)
+            if targetPosition then
+                workspace.CurrentCamera.CFrame = CFrame.new(workspace.CurrentCamera.CFrame.Position, targetPosition)
+            end
         end
     end
 end 
@@ -3201,7 +3231,7 @@ local dick = os.date("%Y-%m-%d")
 local RealColor = "#" .. Library.Accent:ToHex()
 
 local Window = Library:Window({
-    Name = 'Psalms.<font color="'..RealColor..'">Tech</font> | '..guh..' | '..dick,
+    Name = 'Static.<font color="'..RealColor..'">cc</font> | '..guh..' | '..dick,
     Amount = 4
 })
 
@@ -3209,7 +3239,7 @@ local Window = Library:Window({
 
 
 
-local Watermark = Library:Watermark({Name = string.format("🤑 Psalms.Tech 🤑")})
+local Watermark = Library:Watermark({Name = string.format("Static.cc")})
 
 
 
@@ -3222,15 +3252,20 @@ local stats = {
     pingTotal = 0,
     pingCount = 0,
     gameStartTime = tick(),
-    Update = false
+    Update = false,
+    elapsed = 0
 }
 
 RunService.RenderStepped:Connect(function(frametime)
     if not stats.Update then return end
     
+    if frametime <= 0 then return end
     local fps = math.floor(1 / frametime)
     stats.fpsHighest = math.max(stats.fpsHighest, fps)
     stats.fpsLowest = math.min(stats.fpsLowest, fps)
+    stats.elapsed += frametime
+    if stats.elapsed < 0.25 then return end
+    stats.elapsed = 0
 
     local ping = 0
     local pingData = Stats.Network.ServerStatsItem:FindFirstChild("Data Ping")
@@ -3299,7 +3334,7 @@ TargetAimSection:Toggle({
     Name = "Enabled",
 Flag = "Lock",
     Callback = function(a)
-        Psalms.Tech.Enabled = a
+        Static.Tech.Enabled = a
     end
 })
 
@@ -3307,14 +3342,19 @@ TargetAimSection:Toggle({
     Name = "Look At",
 Flag = "LookAt",
     Callback = function(a)
-        Psalms.Tech.LookAt = a 
+        Static.Tech.LookAt = a
+        if not a then
+            local character = LocalPlayer.Character
+            local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+            if humanoid then humanoid.AutoRotate = true end
+        end
     end
 })
 
 TargetAimSection:Toggle({
     Name = "View",
     Callback = function(a)
-        Psalms.Tech.ViewAt = a 
+        Static.Tech.ViewAt = a
     end
 })
 
@@ -3322,20 +3362,20 @@ TargetAimSection:Toggle({
     Name = "Anti Aim Viewer",
 Flag = "Anti Aim Viewer",
     Callback = function(a)
-        Psalms.Tech.AntiAimViewer  = a
+        Static.Tech.AntiAimViewer  = a
     end
 })
 TargetAimSection:Toggle({
     Name = "Auto Air",
 Flag = "Auto Air",
     Callback = function(a)
-        Psalms.Tech.AutoAir = a
+        Static.Tech.AutoAir = a
     end
 })
 TargetAimSection:Textbox({
     Name = "Auto Air Delay",
 Flag = "Auto Air Delay",
-  Default = tostring(Psalms.Tech.ShootDelay),
+  Default = tostring(Static.Tech.ShootDelay),
     Callback = function(a)
         targetSigm99928  = tonumber(a)
     end
@@ -3348,9 +3388,9 @@ Flag = "Locking Method",
         "Index", 
         "Namecall"
     },
-    Default = Psalms.Tech.LockType,
+    Default = Static.Tech.LockType,
     Callback = function(a)
-        Psalms.Tech.LockType = a
+        Static.Tech.LockType = a
     end
 })
 
@@ -3359,7 +3399,7 @@ local BulletHaha = SubPage1:Section({Name = "Gun Modification", Side = "Left"})
 BulletHaha:Toggle({
     Name = "Bullet TP",
     Callback = function(a)
-        Psalms.Tech.bool_at_tp = a
+        Static.Tech.bool_at_tp = a
     end
 })
 
@@ -3418,7 +3458,7 @@ Flag = "HitPart",
     },
     Default = "HumanoidRootPart",
     Callback = function(a)
-        Psalms.Tech.RealPart = a
+        Static.Tech.RealPart = a
     end
 })
 HitPartSection:List({
@@ -3433,7 +3473,7 @@ Flag = "AirPart",
     },
     Default = "RightFoot",
     Callback = function(a)
-        Psalms.Tech.AirPart = a
+        Static.Tech.AirPart = a
     end
 })
 
@@ -3443,7 +3483,7 @@ PredictionSection:Toggle({
 Flag = "DivisionTarget",
     Default = false,
     Callback = function(a)
-        Psalms.Tech.UseVertical = a
+        Static.Tech.UseVertical = a
     end
 })
 
@@ -3454,10 +3494,10 @@ PredictionSection:Textbox({
 Flag = "Horizontal Prediction X",
     Default = 0.1,
     Callback = function(a)
-        Psalms.Tech.HorizontalPrediction2 = tonumber(a) or 0.1
+        Static.Tech.HorizontalPrediction2 = tonumber(a) or 0.1
 task.wait(0.01)
-Psalms.Tech.HorizontalPrediction = Psalms.Tech.HorizontalPrediction2
-    Psalms.Tech.VerticalPrediction = Psalms.Tech.VerticalPrediction2
+Static.Tech.HorizontalPrediction = Static.Tech.HorizontalPrediction2
+    Static.Tech.VerticalPrediction = Static.Tech.VerticalPrediction2
     end
 })
 PredictionSection:Textbox({
@@ -3465,33 +3505,33 @@ PredictionSection:Textbox({
 Flag = "Vertical Prediction Y",
     Default = 0.1,
     Callback = function(a)
-        Psalms.Tech.VerticalPrediction2 = tonumber(a) or 0.1
+        Static.Tech.VerticalPrediction2 = tonumber(a) or 0.1
 task.wait(0.01)
-Psalms.Tech.HorizontalPrediction = Psalms.Tech.HorizontalPrediction2
-    Psalms.Tech.VerticalPrediction = Psalms.Tech.VerticalPrediction2
+Static.Tech.HorizontalPrediction = Static.Tech.HorizontalPrediction2
+    Static.Tech.VerticalPrediction = Static.Tech.VerticalPrediction2
     end
 })
 PredictionSection:Textbox({
     Name = "Jump offset",
 Flag = "JumpOffset",
-    Default = Psalms.Tech.jumpoffset2,
+    Default = Static.Tech.jumpoffset2,
     Callback = function(a)
-        Psalms.Tech.jumpoffset2 = tonumber(a)
+        Static.Tech.jumpoffset2 = tonumber(a)
     end
 })
 PredictionSection:Textbox({
     Name = "Fall offset",
 Flag = "FallOffset",
-    Default = Psalms.Tech.jumpoffset3,
+    Default = Static.Tech.jumpoffset3,
     Callback = function(a)
-        Psalms.Tech.jumpoffset3 = tonumber(a)
+        Static.Tech.jumpoffset3 = tonumber(a)
     end
 })
 PredictionSection:Toggle({
     Name = "Visualize",
 Flag = "Visualize",
     Callback = function(a)
-        Psalms.Tech.VelocityDot = a
+        Static.Tech.VelocityDot = a
     end
 }) 
 
@@ -3499,7 +3539,7 @@ PredictionSection:Toggle({
     Name = "Resolver",
 Flag = "Target Resolver",
     Callback = function(a)
-        Psalms.Tech.ResolverEnabled = a
+        Static.Tech.ResolverEnabled = a
     end
 })
 
@@ -3508,9 +3548,9 @@ PredictionSection:Toggle({
     Name = "Auto Prediction",
 Flag = "Target Auto Prediction",
     Callback = function(a)
-        Psalms.Tech.AutoPrediction = a
-     Psalms.Tech.HorizontalPrediction = Psalms.Tech.HorizontalPrediction2
-    Psalms.Tech.VerticalPrediction = Psalms.Tech.VerticalPrediction2
+        Static.Tech.AutoPrediction = a
+     Static.Tech.HorizontalPrediction = Static.Tech.HorizontalPrediction2
+    Static.Tech.VerticalPrediction = Static.Tech.VerticalPrediction2
     end
 })
 PredictionSection:List({
@@ -3522,9 +3562,9 @@ Flag = "Auto Prediction Mode",
         "Sets Based",
         "Calculate"
     },
-    Default = Psalms.Tech.APMODE,
+    Default = Static.Tech.APMODE,
     Callback = function(a)
-        Psalms.Tech.APMODE = a
+        Static.Tech.APMODE = a
     end
 })
 PredictionSection:List({
@@ -3537,7 +3577,7 @@ Flag = "Resolver Method",
     },
     Default = "MoveDirection",
     Callback = function(a)
-        Psalms.Tech.RESOLVER  = a
+        Static.Tech.RESOLVER  = a
     end
 })
 
@@ -3547,7 +3587,7 @@ Checks:Toggle({
     Name = "KnockOut",
 Flag = "KO",
     Callback = function(a)
-        Psalms.Tech.KOCheck = a
+        Static.Tech.KOCheck = a
     end
 })
 
@@ -3555,7 +3595,7 @@ Checks:Toggle({
     Name = "Wall",
 Flag = "Wall",
     Callback = function(a)
-        Psalms.Tech.WallCheck = a
+        Static.Tech.WallCheck = a
     end
 })
 
@@ -3563,7 +3603,7 @@ Checks:Toggle({
     Name = "Friend",
 Flag = "Friend",
     Callback = function(a)
-        Psalms.Tech.FriendCheck  = a
+        Static.Tech.FriendCheck  = a
     end
 })
 
@@ -3571,7 +3611,7 @@ Checks:Toggle({
     Name = "Vehicle",
 Flag = "Vehicle",
     Callback = function(a)
-        Psalms.Tech.SeatedCheck = a
+        Static.Tech.SeatedCheck = a
     end
 })
 
@@ -3579,7 +3619,7 @@ Checks:Toggle({
     Name = "Team", 
 Flag = "Team",
     Callback = function(a)
-        Psalms.Tech.TeamCheck = a
+        Static.Tech.TeamCheck = a
     end
 })
 
@@ -3711,8 +3751,8 @@ end
         return humanoid:PlayEmoteAndGetAnimTrackById(id)
     end
 
-   humanoidplayemote(Vars.BackpackData.Humanoid, MacroEmote[Psalms.Tech.MacroDance])
-    task.wait(Psalms.Tech.MacroDanceDelay)
+   humanoidplayemote(Vars.BackpackData.Humanoid, MacroEmote[Static.Tech.MacroDance])
+    task.wait(Static.Tech.MacroDanceDelay)
 
     local items = {}
     for _, item in pairs(Vars.BackpackData.Backpack:GetChildren()) do
@@ -3733,25 +3773,11 @@ end
 end)
 
 local TimeElapsed = 0
-local OKNigger = nil
-
-
 RunService.RenderStepped:Connect(function(DeltaTime)
-    TimeElapsed = TimeElapsed + DeltaTime
-    if TimeElapsed >= Psalms.Tech.MacroSpeed then
-        
-        if Vars.State.MCenabled then
-            if not OKNigger then
-                OKNigger = RunService.RenderStepped:Connect(function()
-                    ShiftLock()
-                end)
-            elseif OKNigger then
-                DisableShiftlock()
-else
-DisableShiftlock()
-            end
-        end
-        
+    TimeElapsed += DeltaTime
+    if not Vars.State.MCenabled then return end
+    if TimeElapsed >= math.max(tonumber(Static.Tech.MacroSpeed) or 0.2, 0.01) then
+        ShiftLock()
         TimeElapsed = 0
     end
 end)
@@ -3775,16 +3801,16 @@ Flag = "Emote afro",
     Options = {"YungBlud", "Nimbus", "Fishing", "VPose", "BouncyTwirl", "Borocks"},
     Default = "YungBlud",
     Callback = function(a)
-        Psalms.Tech.MacroDance = a
+        Static.Tech.MacroDance = a
     end
 })
 
 MTSectionS:Textbox({
     Name = "Latency",
 Flag = "Macro Latency",
-    Default = tostring(Psalms.Tech.MacroDanceDelay),
+    Default = tostring(Static.Tech.MacroDanceDelay),
     Callback = function(a)
-        Psalms.Tech.MacroDanceDelay = tonumber(a)
+        Static.Tech.MacroDanceDelay = tonumber(a)
     end
 })
 
@@ -3792,9 +3818,9 @@ Flag = "Macro Latency",
 MTSectionS:Textbox({
     Name = "Speed",
 Flag = "Macro Speed",
-    Default = tostring(Psalms.Tech.MacroSpeed),
+    Default = tostring(Static.Tech.MacroSpeed),
     Callback = function(a)
-        Psalms.Tech.MacroSpeed = tonumber(a)
+        Static.Tech.MacroSpeed = tonumber(a)
     end
 })
 
@@ -3818,7 +3844,7 @@ if dog then
 
     local humanoid = LocalPlayer.Character:WaitForChild("Humanoid")
 
-    humanoid.WalkSpeed = Psalms.Tech.MacroSpeed * 1000
+    humanoid.WalkSpeed = Static.Tech.MacroSpeed * 1000
     humanoid.JumpPower = 80
 
 if not dog then
@@ -3828,7 +3854,7 @@ end
 
     humanoid:GetPropertyChangedSignal("WalkSpeed"):Connect(function()
 if dog then
-        humanoid.WalkSpeed = Psalms.Tech.MacroSpeed * 1000
+        humanoid.WalkSpeed = Static.Tech.MacroSpeed * 1000
 
 end
     end)
@@ -3898,30 +3924,31 @@ local function SigmaOhioPlayer()
     local fovRadius, viewportSize = FOV43.Radius, CC.ViewportSize
 
     local closestPlayer, shortestDistance = nil, math.huge
-    for _, v in pairs(game.Players:GetPlayers()) do
+    for _, v in ipairs(StaticRuntime.players) do
         if v ~= player and v.Character and v.Character:FindFirstChild("HumanoidRootPart") 
-           and v.Character.Humanoid.Health > 0 then
-            if Psalms.Tech.FriendCheck and player:IsFriendsWith(v.UserId) then
+           and v.Character:FindFirstChildOfClass("Humanoid")
+           and v.Character:FindFirstChildOfClass("Humanoid").Health > 0 then
+            if Static.Tech.FriendCheck and StaticRuntime.isFriend(v) then
                 continue
             end
 
-if Psalms.Tech.TeamCheck and isPlayerOnSameTeam(v) then
+if Static.Tech.TeamCheck and isPlayerOnSameTeam(v) then
     continue
 end
 
-            if Psalms.Tech.KOCheck and isPlayerKO(v) then
+            if Static.Tech.KOCheck and isPlayerKO(v) then
                 continue
             end
 
-            if Psalms.Tech.SeatedCheck and isPlayerSeated(v) then
+            if Static.Tech.SeatedCheck and isPlayerSeated(v) then
                 continue
             end
 
-            if Psalms.Tech.WallCheck and BehindWall(v) then
+            if Static.Tech.WallCheck and BehindWall(v) then
                 continue
             end
 
-            local pos, onScreen = CC:WorldToViewportPoint(v.Character.PrimaryPart.Position)
+            local pos, onScreen = CC:WorldToViewportPoint(v.Character.HumanoidRootPart.Position)
             if onScreen and pos.X > 0 and pos.Y > 0 and pos.X < viewportSize.X and pos.Y < viewportSize.Y then
                 local dist = (Vector2.new(pos.X, pos.Y) - screenCenter).Magnitude
                 if dist < fovRadius and dist < shortestDistance then
@@ -3981,7 +4008,7 @@ RunService.Heartbeat:Connect(function(DeltaTime)
     
     if PussyTime >= 0.1 and TargBindEnabled then
         if TargetPlr and TargetPlr.Character and TargetPlr.Character:FindFirstChild("Humanoid") then
-            if Psalms.Tech.UnlockOnKO and isPlayerKO(TargetPlr)  then
+            if Static.Tech.UnlockOnKO and isPlayerKO(TargetPlr)  then
                 toggleLock()
                 return
             end
@@ -4065,7 +4092,7 @@ MTP:Toggle({
     Name = "Unlock On Death",
 Flag = "Unlock On Death",
     Callback = function(a)
-        Psalms.Tech.UnlockOnKO = a
+        Static.Tech.UnlockOnKO = a
     end
 })
 
@@ -4136,7 +4163,7 @@ PoAnimate2:Button({
         
         AutoShootButton = true
         MakeButton("Shoot", Color3.fromRGB(255, 0, 0), function(state)
-            Psalms.Tech.AutoShoot = state
+            Static.Tech.AutoShoot = state
         end)
     end
 })
@@ -4147,7 +4174,7 @@ Bumt:Toggle({
     Name = "Enabled",
 Flag = "Camera",
     Callback = function(a)
-        Psalms.Tech.Camera = a
+        Static.Tech.Camera = a
     end
 })
 Bumt:Toggle({
@@ -4161,22 +4188,22 @@ Bumt:Toggle({
     Name = "Division",
 Flag = "Cam Division",
     Callback = function(a)
-        Psalms.Tech.UseExternal = a
+        Static.Tech.UseExternal = a
     end
 })
 Bumt:Toggle({
     Name = "Resolver",
 Flag = "Cam Resolver",
     Callback = function(a)
-        Psalms.Tech.CamResolverEnabled = a
+        Static.Tech.CamResolverEnabled = a
     end
 })
 Bumt:Textbox({
     Name = "Camera Smoothness",
 Flag = "Cam Smoothness",
-    Default = tostring(Psalms.Tech.smoothness),
+    Default = tostring(Static.Tech.smoothness),
     Callback = function(a)
-        Psalms.Tech.smoothness = tonumber(a)
+        Static.Tech.smoothness = tonumber(a)
     end
 })
 
@@ -4186,18 +4213,18 @@ Bumt:List({
         "Linear", "Quad", "Cubic", "Quart", "Quint", "Sine", 
         "Exponential", "Circular", "Back", "Bounce", "Elastic"
     },
-    Default = Psalms.Tech.easingStyle,
+    Default = Static.Tech.easingStyle,
     Callback = function(a)
-        Psalms.Tech.easingStyle = a
+        Static.Tech.easingStyle = a
     end
 })
 
 Bumt:List({
     Name = "Easing Direction",
     Options = {"In", "Out", "InOut"},
-    Default = Psalms.Tech.easingDirection,
+    Default = Static.Tech.easingDirection,
     Callback = function(a)
-        Psalms.Tech.easingDirection = a
+        Static.Tech.easingDirection = a
     end
 })
 
@@ -4207,14 +4234,14 @@ Bumt:Toggle({
     Name = "Wall",
 Flag = "Cam WallCheck",
     Callback = function(a)
-        Psalms.Tech.CamWallCheck = a
+        Static.Tech.CamWallCheck = a
     end
 })
 Bumt:Toggle({
     Name = "Knocked",
 Flag = "Cam Ko",
     Callback = function(a)
-        Psalms.Tech.CAMKo = a
+        Static.Tech.CAMKo = a
     end
 })
 
@@ -4230,8 +4257,8 @@ Flag = "Cam HPred",
     Callback = function(a)
         camgay2 = tonumber(a)
 task.wait(0.01)
-Psalms.Tech.CamPrediction2 = camgay
-      Psalms.Tech.CamPrediction1 = camgay2
+Static.Tech.CamPrediction2 = camgay
+      Static.Tech.CamPrediction1 = camgay2
     end
 })
 CamPred:Textbox({
@@ -4241,8 +4268,8 @@ Flag = "Cam VPred",
     Callback = function(a)
         camgay = tonumber(a)
 task.wait(0.01)
-Psalms.Tech.CamPrediction2 = camgay
-      Psalms.Tech.CamPrediction1 = camgay2
+Static.Tech.CamPrediction2 = camgay
+      Static.Tech.CamPrediction1 = camgay2
     end
 })
 
@@ -4250,9 +4277,9 @@ CamPred:Toggle({
     Name = "AutoPred",
 Flag = "Auto Prediction",
     Callback = function(a)
-        Psalms.Tech.CamAutoprediction = a
-       Psalms.Tech.CamPrediction2 = camgay
-      Psalms.Tech.CamPrediction1 = camgay2
+        Static.Tech.CamAutoprediction = a
+       Static.Tech.CamPrediction2 = camgay
+      Static.Tech.CamPrediction1 = camgay2
     end
 })
 
@@ -4324,7 +4351,7 @@ MTSection1:Toggle({
     Name = "Jump Prediction",
 Flag = "Jump Pred Anti",
     Callback = function(a)
-        Psalms.Tech.JumpBreak = a
+        Static.Tech.JumpBreak = a
     end
 })
 MTSection1:Toggle({
@@ -4741,72 +4768,51 @@ Sig2:Toggle({
             }
         }
 
-        utility.trail_character = function(Bool)
-            local player = game.Players.LocalPlayer
-
+        utility.trail_character = function(enabled)
+            local trail = StaticRuntime.trail or {version = 0}
+            StaticRuntime.trail = trail
+            trail.version += 1
+            local version = trail.version
+            if trail.step then trail.step:Disconnect(); trail.step = nil end
+            if trail.respawn then trail.respawn:Disconnect(); trail.respawn = nil end
+            if trail.part then trail.part:Destroy(); trail.part = nil end
+            if not enabled then return end
             local function createTrail(character)
-                local existingTrailPart = workspace:FindFirstChild("TrailPart")
-                if existingTrailPart then
-                    existingTrailPart:Destroy()
-                end
-
-                local humanoidRootPart = character:WaitForChild("HumanoidRootPart")
-                
-                local invisiblePart = Instance.new("Part", workspace)
-                invisiblePart.Name = "TrailPart"
-                invisiblePart.Size = Vector3.new(0.1, 0.1, 0.1)
-                invisiblePart.Transparency = 1
-                invisiblePart.Anchored = true
-                invisiblePart.CanCollide = false
-                invisiblePart.CFrame = humanoidRootPart.CFrame
-                
-                local BlaBla = Instance.new("Trail", invisiblePart)
-                BlaBla.Name = "BlaBla"
-
-                local attachment0 = Instance.new("Attachment", invisiblePart)
-                attachment0.Position = Vector3.new(0, 1, 0)
-                local attachment1 = Instance.new("Attachment", invisiblePart)
-                attachment1.Position = Vector3.new(0, -1, 0)
-
-                BlaBla.Attachment0 = attachment0
-                BlaBla.Attachment1 = attachment1
-
-                BlaBla.Lifetime = Settings.Visuals.SelfESP.Trail.LifeTime
-                BlaBla.Transparency = NumberSequence.new(0, 0)
-                BlaBla.LightEmission = 150
-                BlaBla.Brightness =  1500
-                BlaBla.LightInfluence = 1
-                BlaBla.WidthScale = NumberSequence.new(Settings.Visuals.SelfESP.Trail.Width)
-
-                game:GetService("RunService").RenderStepped:Connect(function()
-                    BlaBla.Color = ColorSequence.new({
-                        ColorSequenceKeypoint.new(0, getgenv().TrailColor),
-                        ColorSequenceKeypoint.new(1, getgenv().TrailColor)
-                    })
-
-                    if humanoidRootPart then
-                        invisiblePart.CFrame = humanoidRootPart.CFrame
+                local root = character:WaitForChild("HumanoidRootPart", 5)
+                if not root or version ~= trail.version or character ~= LocalPlayer.Character then return end
+                if trail.step then trail.step:Disconnect() end
+                if trail.part then trail.part:Destroy() end
+                local part = Instance.new("Part")
+                part.Name, part.Size = "TrailPart", Vector3.new(0.1, 0.1, 0.1)
+                part.Transparency, part.Anchored, part.CanCollide = 1, true, false
+                part.CanTouch, part.CanQuery = false, false
+                part.CFrame, part.Parent = root.CFrame, Workspace
+                trail.part = part
+                local effect = Instance.new("Trail", part)
+                local attachment0, attachment1 = Instance.new("Attachment", part), Instance.new("Attachment", part)
+                attachment0.Position, attachment1.Position = Vector3.new(0, 1, 0), Vector3.new(0, -1, 0)
+                effect.Attachment0, effect.Attachment1 = attachment0, attachment1
+                effect.Lifetime = Settings.Visuals.SelfESP.Trail.LifeTime
+                effect.WidthScale = NumberSequence.new(Settings.Visuals.SelfESP.Trail.Width)
+                effect.Transparency = NumberSequence.new(0)
+                effect.LightEmission, effect.Brightness, effect.LightInfluence = 1, 1500, 1
+                local lastColor
+                trail.step = RunService.RenderStepped:Connect(function()
+                    if not root.Parent or not part.Parent then
+                        if trail.step then trail.step:Disconnect(); trail.step = nil end
+                        return
+                    end
+                    part.CFrame = root.CFrame
+                    local color = getgenv().TrailColor
+                    if color ~= lastColor then
+                        lastColor, effect.Color = color, ColorSequence.new(color)
                     end
                 end)
             end
-
-            if Bool then
-                local character = player.Character or player.CharacterAdded:Wait()
-                createTrail(character)
-
-                player.CharacterAdded:Connect(function(newCharacter)
-                    if Bool then
-                        createTrail(newCharacter)
-                    end
-                end)
-            else
-                for _, child in ipairs(workspace:GetChildren()) do
-                    if child:IsA("Part") and child.Name == "TrailPart" then
-                        child:Destroy()
-                    end
-                end
-            end
+            trail.respawn = LocalPlayer.CharacterAdded:Connect(createTrail)
+            if LocalPlayer.Character then task.spawn(createTrail, LocalPlayer.Character) end
         end
+
 
         utility.trail_character(v)
     end
@@ -5079,7 +5085,7 @@ fuv:Toggle({
     Name = "Silent",
 Flag = "SilentEnabled",
     Callback = function(dang)
-        Psalms.Tech.SilentMode = dang
+        Static.Tech.SilentMode = dang
     end
 })
 
@@ -5207,7 +5213,7 @@ Dog11:Button({
         
         MacroAlreadLoaded = true
         MakeButton("Speed", Color3.fromRGB(155, 0, 155), function(state)
-            Psalms.Tech.cframespeedtoggle = state
+            Static.Tech.cframespeedtoggle = state
         end)
     end
 })
@@ -5225,7 +5231,7 @@ Dog11:Button({
 
 
 
-speeds = Psalms.Tech.speedvalue
+speeds = Static.Tech.speedvalue
 
 local speaker = game:GetService("Players").LocalPlayer
 
@@ -5466,7 +5472,7 @@ Flag = "Fly CFrame Speed",
     Suffix = "%",
     Decimals = 000.1,
     Callback = function(a)
-        Psalms.Tech.speedvalue = a
+        Static.Tech.speedvalue = a
     end
 })
 local CSyncSection = SubPage6:Section({Name = "CSync", Side = "Right"})
@@ -5729,8 +5735,19 @@ end)
 do
     local CFG = Settings:Section({Name = "Config", Zindex = 2})
 --
-if not isfolder("Psalms") then makefolder("Psalms") end
-if not isfolder("Psalms/Configs") then makefolder("Psalms/Configs") end
+if not isfolder("Static") then makefolder("Static") end
+if not isfolder("Static/Configs") then makefolder("Static/Configs") end
+-- Preserve existing configurations when upgrading the brand; never overwrite new saves.
+pcall(function()
+    if isfolder("Psalms/Configs") then
+        for _, path in ipairs(listfiles("Psalms/Configs")) do
+            local name = path:gsub("\\", "/"):match("([^/]+%.cfg)$")
+            if name and not isfile("Static/Configs/" .. name) then
+                writefile("Static/Configs/" .. name, readfile(path))
+            end
+        end
+    end
+end)
 
 local ConfigList = CFG:List({Name = "Config", Flag = "SettingConfigurationList", Options = {}})
 CFG:Textbox({Flag = "SettingsConfigurationName", Name = "Config Name"})
@@ -5739,8 +5756,8 @@ local CurrentList = {}
 
 local function UpdateConfigList()
     local List = {}
-    for _, file in ipairs(listfiles("Psalms/Configs")) do
-        local FileName = file:match("Psalms/Configs/(.+)%.cfg")
+    for _, file in ipairs(listfiles("Static/Configs")) do
+        local FileName = file:match("Static/Configs/(.+)%.cfg")
         if FileName then
             table.insert(List, FileName)
         end
@@ -5755,8 +5772,8 @@ end
 
 CFG:Button({Name = "Create", Callback = function()
     local ConfigName = Flags.SettingsConfigurationName
-    if ConfigName and ConfigName ~= "" and not isfile("Psalms/Configs/" .. ConfigName .. ".cfg") then
-        writefile("Psalms/Configs/" .. ConfigName .. ".cfg", "")
+    if ConfigName and ConfigName ~= "" and not isfile("Static/Configs/" .. ConfigName .. ".cfg") then
+        writefile("Static/Configs/" .. ConfigName .. ".cfg", "")
         UpdateConfigList()
     end
 end})
@@ -5764,22 +5781,22 @@ end})
 CFG:Button({Name = "Save", Callback = function()
     local SelectedConfig = Flags.SettingConfigurationList
     if SelectedConfig then
-        writefile("Psalms/Configs/" .. SelectedConfig .. ".cfg", Library:GetConfig())
+        writefile("Static/Configs/" .. SelectedConfig .. ".cfg", Library:GetConfig())
     end
 end})
 
 CFG:Button({Name = "Load", Callback = function()
     local SelectedConfig = Flags.SettingConfigurationList
     if SelectedConfig then
-        local Content = readfile("Psalms/Configs/" .. SelectedConfig .. ".cfg")
+        local Content = readfile("Static/Configs/" .. SelectedConfig .. ".cfg")
         Library:LoadConfig(Content)
     end
 end})
 
 CFG:Button({Name = "Delete", Callback = function()
     local SelectedConfig = Flags.SettingConfigurationList
-    if SelectedConfig and isfile("Psalms/Configs/" .. SelectedConfig .. ".cfg") then
-        delfile("Psalms/Configs/" .. SelectedConfig .. ".cfg")
+    if SelectedConfig and isfile("Static/Configs/" .. SelectedConfig .. ".cfg") then
+        delfile("Static/Configs/" .. SelectedConfig .. ".cfg")
         UpdateConfigList()
     end
 end})
@@ -5816,7 +5833,7 @@ end})
             Watermark:SetVisible(State)
         end
     })
-local waterbitch = "Psalms.Tech"
+local waterbitch = "Static.cc"
 CFG:Toggle({
     Name = "Update",
     Flag = "CustomMark",
@@ -5831,7 +5848,7 @@ CFG:Toggle({
     CFG:Textbox({
         Flag = "WatermarkText",
         Name = "Watermark Text",
-        State = "$$ Psalms.Tech $$", 
+        State = "Static.cc",
         Callback = function(State)
             waterbitch = State
       if not stats.Update then

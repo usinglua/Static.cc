@@ -5848,12 +5848,14 @@ Ui22.Name = "Ui22"
 Ui22.Parent = game.CoreGui
 Ui22.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
 Ui22.ResetOnSpawn = false
+Ui22.DisplayOrder = 10000
+Ui22.Enabled = true
 
 local Image3 = Instance.new("ImageButton")
 Image3.Name = "Image3"
 Image3.Parent = Ui22
 Image3.Active = true
-Image3.Draggable = true
+Image3.Draggable = false
 Image3.BackgroundColor3 = Color3.fromRGB(20, 20, 20)
 Image3.BackgroundTransparency = 1
 Image3.Size = UDim2.new(0, 90, 0, 90)
@@ -5891,9 +5893,55 @@ local Ui2corner = Instance.new("UICorner")
 Ui2corner.CornerRadius = UDim.new(0.2, 0)
 Ui2corner.Parent = Image3
 
-Image3.Activated:Connect(function()
-    Library:SetOpen(not Library.Open)
-end)
+function StaticBoot.bindMenuButton(button, inputService, library, window)
+    local press, origin, buttonOrigin, dragged
+    local lastToggle, suppressClickUntil = -math.huge, 0
+    local function toggle()
+        local now = os.clock()
+        if now < suppressClickUntil or now - lastToggle < 0.2 then return end
+        lastToggle = now
+        local holder = window.Elements and window.Elements.Base or library.Holder
+        local visible = holder and holder.Visible or false
+        local nextOpen = not visible
+        library:SetOpen(nextOpen)
+        -- Both UI variants must agree with the real window visibility.
+        library.Open = nextOpen
+        if holder then
+            holder.Visible = nextOpen
+            local root = holder:FindFirstAncestorOfClass("ScreenGui")
+            if root then root.Enabled = true end
+        end
+    end
+    button.InputBegan:Connect(function(input)
+        if press then return end
+        if input.UserInputType == Enum.UserInputType.Touch or input.UserInputType == Enum.UserInputType.MouseButton1 then
+            press, origin, buttonOrigin, dragged = input, input.Position, button.Position, false
+        end
+    end)
+    inputService.InputChanged:Connect(function(input)
+        if not press then return end
+        if input ~= press and not (press.UserInputType == Enum.UserInputType.MouseButton1
+            and input.UserInputType == Enum.UserInputType.MouseMovement) then return end
+        local delta = input.Position - origin
+        if delta.Magnitude >= 8 then dragged = true end
+        if dragged then
+            button.Position = UDim2.new(buttonOrigin.X.Scale, buttonOrigin.X.Offset + delta.X,
+                buttonOrigin.Y.Scale, buttonOrigin.Y.Offset + delta.Y)
+        end
+    end)
+    inputService.InputEnded:Connect(function(input)
+        if not press or (input ~= press and not (press.UserInputType == Enum.UserInputType.MouseButton1
+            and input.UserInputType == Enum.UserInputType.MouseButton1)) then return end
+        -- A release can arrive without a final InputChanged event.
+        if (input.Position - origin).Magnitude >= 8 then dragged = true end
+        local wasDragged = dragged
+        press, origin, buttonOrigin, dragged = nil, nil, nil, false
+        if wasDragged then suppressClickUntil = os.clock() + 0.25 else toggle() end
+    end)
+    -- Compatibility path for clients that deliver a click without touch InputEnded.
+    button.MouseButton1Click:Connect(toggle)
+end
+StaticBoot.bindMenuButton(Image3, UserInputService, Library, Window)
 
 
 

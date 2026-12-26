@@ -24,6 +24,9 @@ fixture = fixture.replace('-- INSERT_BOOT_CACHE', () => extract(
     'local StaticBoot = {jobs = {}, cache = "Static/Cache"}', 'StaticBoot.cursorURL ='));
 fixture = fixture.replace('-- INSERT_FLY_CLEANUP', () => extract(
     'function StaticRuntime.stopFly()', 'function StaticRuntime.setFly(enabled)'));
+fixture = fixture.replace('-- INSERT_MENU_BUTTON', () => extract(
+    'function StaticBoot.bindMenuButton(button, inputService, library, window)',
+    'StaticBoot.bindMenuButton(Image3, UserInputService, Library, Window)'));
 const directory = await mkdtemp(join(tmpdir(), 'static-aim-test-'));
 try {
     const path = join(directory, 'test.luau');

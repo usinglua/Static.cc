@@ -296,4 +296,57 @@ test("Fly cleanup releases every resource and restores humanoid state",function(
     assert(humanoid.PlatformStand==false and humanoid.AutoRotate==true and humanoid.lastState=="GettingUp")
 end)
 test("Fly cleanup is safe when called twice",function() StaticRuntime.stopFly() end)
+Enum.UserInputType={Touch="Touch",MouseButton1="MouseButton1",MouseMovement="MouseMovement"}
+local UDim2={new=function(xs,xo,ys,yo) return {X={Scale=xs,Offset=xo},Y={Scale=ys,Offset=yo}} end}
+local function signal()
+    local callbacks={}
+    return {Connect=function(_,callback) table.insert(callbacks,callback) end,
+        Fire=function(_,...) for _,callback in ipairs(callbacks) do callback(...) end end}
+end
+-- INSERT_MENU_BUTTON
+local function setupMenu()
+    local root={Enabled=false}
+    local holder={Visible=false,FindFirstAncestorOfClass=function() return root end}
+    local library={Open=true,SetOpen=function(self,value) self.Open=value;holder.Visible=value end}
+    local button={InputBegan=signal(),MouseButton1Click=signal(),Position=UDim2.new(1,-95,0,5)}
+    local service={InputChanged=signal(),InputEnded=signal()}
+    StaticBoot.bindMenuButton(button,service,library,{Elements={Base=holder}})
+    return button,service,holder,library,root
+end
+test("menu touch opens the actual hidden window despite stale Open state",function()
+    local button,service,holder,library,root=setupMenu()
+    local input={UserInputType="Touch",Position=Vector3.zero}
+    button.InputBegan:Fire(input);service.InputEnded:Fire(input)
+    assert(holder.Visible and library.Open and root.Enabled)
+end)
+test("touch and compatibility click toggle only once",function()
+    local button,service,holder=setupMenu()
+    local input={UserInputType="Touch",Position=Vector3.zero}
+    button.InputBegan:Fire(input);service.InputEnded:Fire(input);button.MouseButton1Click:Fire()
+    assert(holder.Visible)
+end)
+test("menu mouse click opens and closes",function()
+    local button,_,holder=setupMenu()
+    button.MouseButton1Click:Fire();assert(holder.Visible)
+    advance(0.3);button.MouseButton1Click:Fire();assert(not holder.Visible)
+end)
+test("drag moves the button without opening GUI",function()
+    local button,service,holder=setupMenu()
+    local input={UserInputType="Touch",Position=Vector3.zero}
+    button.InputBegan:Fire(input);input.Position=Vector3.new(20,10,0)
+    service.InputChanged:Fire(input);service.InputEnded:Fire(input);button.MouseButton1Click:Fire()
+    assert(not holder.Visible and button.Position.X.Offset==-75 and button.Position.Y.Offset==15)
+end)
+test("drag release without InputChanged does not open GUI",function()
+    local button,service,holder=setupMenu()
+    local input={UserInputType="Touch",Position=Vector3.zero}
+    button.InputBegan:Fire(input);input.Position=Vector3.new(20,0,0)
+    service.InputEnded:Fire(input);button.MouseButton1Click:Fire();assert(not holder.Visible)
+end)
+test("second touch closes the window",function()
+    local button,service,holder=setupMenu()
+    local input={UserInputType="Touch",Position=Vector3.zero}
+    button.InputBegan:Fire(input);service.InputEnded:Fire(input);assert(holder.Visible)
+    advance(0.3);button.InputBegan:Fire(input);service.InputEnded:Fire(input);assert(not holder.Visible)
+end)
 print(tostring(count).." regression checks passed")

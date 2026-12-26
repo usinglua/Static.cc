@@ -18,7 +18,45 @@ local startTime = os.clock()
 repeat wait() until game:IsLoaded()
 
 
-loadstring(game:HttpGet("https://raw.githubusercontent.com/Pixeluted/adoniscries/main/Source.lua"))()
+-- Fetch independent dependencies together; cache only executable UI dependencies.
+local StaticBoot = {jobs = {}, cache = "Static/Cache"}
+function StaticBoot.fetch(url)
+    if StaticBoot.jobs[url] then return end
+    local job = {done = false}
+    StaticBoot.jobs[url] = job
+    task.spawn(function()
+        job.ok, job.source = pcall(game.HttpGet, game, url)
+        job.done = true
+    end)
+end
+function StaticBoot.load(url, name)
+    local path = StaticBoot.cache .. "/" .. name .. "-v2.lua"
+    if type(isfile) == "function" and type(readfile) == "function" then
+        local ok, cached = pcall(function() return isfile(path) and readfile(path) end)
+        if ok and type(cached) == "string" then
+            local compiled = loadstring(cached)
+            if compiled then return compiled() end
+        end
+    end
+    StaticBoot.fetch(url)
+    local job = StaticBoot.jobs[url]
+    while not job.done do task.wait() end
+    assert(job.ok, "Static.cc dependency download failed: " .. name)
+    local compiled, err = loadstring(job.source)
+    assert(compiled, err)
+    if type(writefile) == "function" and type(makefolder) == "function" then
+        pcall(function()
+            if not isfolder("Static") then makefolder("Static") end
+            if not isfolder(StaticBoot.cache) then makefolder(StaticBoot.cache) end
+            writefile(path, job.source)
+        end)
+    end
+    return compiled()
+end
+StaticBoot.cursorURL = "https://gist.githubusercontent.com/CongoOhioDog/53ec2f8bdde91bda1d9a17fe5d11e23f/raw/1e5dde366ce1f20ea6621ed230837eb69f441dbc/gistfile1.txt"
+StaticBoot.fetch(StaticBoot.cursorURL)
+StaticBoot.bootstrapURL = "https://raw.githubusercontent.com/Pixeluted/adoniscries/main/Source.lua"
+StaticBoot.fetch(StaticBoot.bootstrapURL)
 
 
 if not LPH_OBFUSCATED then
@@ -27,44 +65,37 @@ LPH_NO_VIRTUALIZE  = function(...) return ... end
 end
 
 
-local getcustom = string.find(identifyexecutor(), "Delta")
+local getcustom = type(getcustomasset) == "function" or type(getsynasset) == "function"
 
 local  Library
 
-local assetsupport = string.find(identifyexecutor(), "Wave") or string.find(identifyexecutor(), "Seliware") or string.find(identifyexecutor(), "AWP") or string.find(identifyexecutor(), "Argon") or string.find(identifyexecutor(), "Swift")
+local executorName = type(identifyexecutor) == "function" and identifyexecutor() or "Unknown"
+local assetsupport = executorName:find("Wave") or executorName:find("Seliware") or executorName:find("AWP") or executorName:find("Argon") or executorName:find("Swift")
 
 
 
 if assetsupport then
-    Library = loadstring(game:HttpGet("https://pastebin.com/raw/LixdnWjB", true))()
+    Library = StaticBoot.load("https://pastebin.com/raw/LixdnWjB", "desktop-ui")
 else
-    Library  = loadstring(game:HttpGet("https://gist.githubusercontent.com/CongoOhioDog/35476decfcca390e13120470a8907d26/raw/ec47708b7c28850ea497567972fee63c91f5a893/lol",true))()
+    Library = StaticBoot.load("https://gist.githubusercontent.com/CongoOhioDog/35476decfcca390e13120470a8907d26/raw/ec47708b7c28850ea497567972fee63c91f5a893/lol", "mobile-ui")
 end
 
 
 
+
+-- Complete bootstrap before installing hooks so a late dependency cannot replace them.
+pcall(StaticBoot.load, StaticBoot.bootstrapURL, "bootstrap")
+local Flags = Library.Flags
 
 local function getAsset(path)
-    if getcustom then
-        return getcustomasset(string.format("images_stuff/%s", path))
-    else
-        return "rbxassetid://0"
+    local resolver = getcustomasset or getsynasset
+    local fullPath = "images_stuff/" .. path
+    if resolver and type(isfile) == "function" and isfile(fullPath) then
+        local ok, asset = pcall(resolver, fullPath)
+        if ok then return asset end
     end
+    return nil
 end
-
-
-
-
-
-downloadSound = LPH_NO_VIRTUALIZE(function(SoundName, SoundUrl)
-    local SoundPath = string.format("images_stuff/%s", SoundName)
-    if not isfile(SoundPath) then
-        writefile(SoundPath, game:HttpGet(SoundUrl))
-    end
-    return SoundPath
-end)
-
-
 
 local Static = {
     Tech = {
@@ -99,6 +130,7 @@ local Static = {
         SilentMode = false, 
         smoothness = 0.9,
         speedvalue = 1,
+        WalkSpeed = 32,
         MacroSpeed = 0.2,
         AntiCurve = false,
         ResolverEnabled = false,
@@ -190,20 +222,17 @@ local  Highlight = false
 
 
 local function toggleAimViewer()
-local players = game:GetService("Players")
-    local player = players.LocalPlayer
-    player.CharacterAdded:Connect(function()
-        local gui = player.PlayerGui:WaitForChild("gui")
-        local aimViewerFrame = gui.Settings.ScrollingFrame.aimviewer
-        aimViewerFrame.Visible = true
-    end)
-
-    local gui = player.PlayerGui:WaitForChild("gui")
-    local aimViewerFrame = gui.Settings.ScrollingFrame.aimviewer
-    aimViewerFrame.Visible = true
+    local player = game:GetService("Players").LocalPlayer
+    local function reveal()
+        local gui = player.PlayerGui:FindFirstChild("gui")
+        local settings = gui and gui:FindFirstChild("Settings")
+        local scrolling = settings and settings:FindFirstChild("ScrollingFrame")
+        local viewer = scrolling and scrolling:FindFirstChild("aimviewer")
+        if viewer then viewer.Visible = true end
+    end
+    player.CharacterAdded:Connect(function() task.defer(reveal) end)
+    task.defer(reveal)
 end
-
-
 
 local UserInputService, Players, ReplicatedStorage, RunService, Workspace, Stats = 
     cloneref(game:GetService("UserInputService")), cloneref(game:GetService("Players")), cloneref(game:GetService("ReplicatedStorage")), 
@@ -294,25 +323,7 @@ local HitEffectModule = {
     Settings = {HitEffect = {Color = TargetAimbot.HitEffectColor}}
 }
 
-local sounds = {
-    BlackPencil = "https://github.com/Shatapmatehabibi/Hitsounds/raw/main/bananapencil.mp3.mp3",
-    UWU = "https://github.com/CongoOhioDog/SoundS/blob/main/Uwu.mp3?raw=true",
-    Plooh = "https://github.com/CongoOhioDog/SoundS/blob/main/plooh.mp3?raw=true",
-    Hrntai = "https://github.com/CongoOhioDog/SoundS/blob/main/Hrntai.wav?raw=true",
-    Henta01 = "https://github.com/CongoOhioDog/SoundS/blob/main/henta01.wav?raw=true",
-    Bruh = "https://github.com/CongoOhioDog/SoundS/blob/main/psalms%20bruh%20sample.mp3?raw=true",
-    BoneBreakage = "https://github.com/CongoOhioDog/SoundS/blob/main/psalms%20bone%20breakage.mp3?raw=true",
-    Fein = "https://github.com/CongoOhioDog/SoundS/blob/main/psalms%20highly%20defined%20fein.mp3?raw=true",
-    Unicorn = "https://github.com/CongoOhioDog/SoundS/blob/main/shiny%20unicorn%20for%20dh%20_%20psalms.mp3?raw=true",
-    Kitty = "https://github.com/CongoOhioDog/SoundS/blob/main/Kitty.mp3?raw=true",
-    Bird = "https://github.com/CongoOhioDog/SoundS/blob/main/bird%20chirping%20for%20DH%20_%20psalms%20audio.mp3?raw=true",
-    BirthdayCake = "https://github.com/CongoOhioDog/SoundS/blob/main/Birthday%20cake%20for%20dh%20_%20psalms.mp3?raw=true", 
-    KenCarson =  "https://github.com/CongoOhioDog/SoundS/blob/main/ken_carson_-_jennifer_s_body_offici(2).mp3?raw=true"
-}
-
-for name, url in pairs(sounds) do
-    _G[name .. "Path"] = downloadSound(name .. ".mp3", url)
-end
+-- Custom hit sounds use existing local files; no audio downloads block startup.
 
 local hitsounds = {
     ["RIFK7"]          = "rbxassetid://9102080552",
@@ -1296,7 +1307,7 @@ end))
 
 local crosshair_position = "Middle"
 
-local Cursor = loadstring(game:HttpGet("https://gist.githubusercontent.com/CongoOhioDog/53ec2f8bdde91bda1d9a17fe5d11e23f/raw/1e5dde366ce1f20ea6621ed230837eb69f441dbc/gistfile1.txt",true))()
+local Cursor = StaticBoot.load(StaticBoot.cursorURL, "crosshair")
 getgenv().crosshair.color = Library.Accent
     getgenv().crosshair.mode = "Middle"
     getgenv().crosshair.sticky = false
@@ -2169,11 +2180,7 @@ end))
 
 
 
-if game.PlaceId == 9825515356 then
-    Static.Tech.LockType = "Index"
-else
-    Static.Tech.LockType = "Namecall"
-end
+Static.Tech.LockType = "Auto"
 
 local lastPosition = nil
 
@@ -2211,7 +2218,7 @@ if game.PlaceId == 9825515356 and type(getsenv) == "function" then
         local ok, environment = pcall(getsenv, framework)
         if not ok or type(environment) ~= "table" then return end
         RunService.PostSimulation:Connect(function()
-            if Static.Tech.Enabled and Static.Tech.LockType == "Index" then
+            if Static.Tech.Enabled and (Static.Tech.LockType == "Index" or Static.Tech.LockType == "Auto") then
                 local position = TargetFuturePosition()
                 if position and type(environment._G) == "table" then
                     environment._G.MOUSE_POSITION = position
@@ -2225,10 +2232,22 @@ if type(hookmetamethod) == "function" then
     local previousIndex
     local ok, err = pcall(function()
         previousIndex = hookmetamethod(game, "__index", StaticRuntime.wrap(function(self, key)
-            if self == StaticRuntime.mouse and key == "Hit"
-                and Static.Tech.Enabled and Static.Tech.LockType == "Index" then
+            if self == StaticRuntime.mouse and (key == "Hit" or key == "Target" or key == "UnitRay")
+                and Static.Tech.Enabled and (Static.Tech.LockType == "Index" or Static.Tech.LockType == "Auto") then
                 local position = TargetFuturePosition()
-                if position then return CFrame.new(position) end
+                if position then
+                    if key == "Hit" then return CFrame.new(position) end
+                    if key == "Target" then
+                        local character = TargetPlr and TargetPlr.Character
+                        return character and (character:FindFirstChild(Static.Tech.SelectedPart)
+                            or character:FindFirstChild(Static.Tech.RealPart))
+                    end
+                    local camera = Workspace.CurrentCamera
+                    if camera then
+                        local direction = position - camera.CFrame.Position
+                        if direction.Magnitude > 0 then return Ray.new(camera.CFrame.Position, direction.Unit) end
+                    end
+                end
             end
             return previousIndex(self, key)
         end))
@@ -2240,22 +2259,66 @@ local Argument
 StaticRuntime.aimCommands = {
     UpdateMousePos = true, GetMousePos = true, MousePos = true, MOUSE = true,
     MousePosUpdate = true, UpdateMousePosI2 = true, UpdateMousePosI = true, UpdateAim = true,
+    MouseUpdatedPos = true, MoonUpdateMousePos = true, Mouse = true,
 }
+StaticRuntime.shotCommands = {Shoot = true, ShootGun = true, FireGun = true}
+StaticRuntime.aimStatus = "Waiting for aim data"
+function StaticRuntime.routeAim(remote, ...)
+    local command = select(1, ...)
+    if type(command) ~= "string" then return nil end
+    local mouseUpdate = StaticRuntime.aimCommands[command]
+    local shot = StaticRuntime.shotCommands[command]
+    if not mouseUpdate and not shot then return nil end
+    -- Shot commands are restricted to the game's known weapon remote.
+    if shot and remote ~= MainEvent then return nil end
+    Argument = command
+    StaticRuntime.lastAimCommand = command
+    if not Static.Tech.Enabled or Static.Tech.LockType == "Index" then return nil end
+    local position = TargetFuturePosition()
+    if not position then StaticRuntime.aimStatus = "Select a living target"; return nil end
+    local payload = select(2, ...)
+    local kind = typeof(payload)
+    -- Current weapon packet: command, handle, origin, hit point, hit instance, normal.
+    if shot and kind == "Instance" and payload:IsA("BasePart")
+        and typeof(select(3, ...)) == "Vector3" and typeof(select(4, ...)) == "Vector3" then
+        local character = TargetPlr and TargetPlr.Character
+        local targetPart = character and (character:FindFirstChild(Static.Tech.SelectedPart)
+            or character:FindFirstChild(Static.Tech.RealPart))
+        if not targetPart or not targetPart:IsA("BasePart") then return nil end
+        local arguments = table.pack(...)
+        arguments[4], arguments[5] = position, targetPart
+        StaticRuntime.aimStatus = "Redirecting weapon hit: " .. command
+        StaticRuntime.lastRedirect = os.clock()
+        return arguments
+    end
+    local replacement
+    if kind == "Vector3" then replacement = position
+    elseif kind == "CFrame" then replacement = CFrame.new(position)
+    elseif type(payload) == "table" then
+        -- Only named hit coordinates; origins, normals and spread stay untouched.
+        for _, key in ipairs({"MousePos", "MousePosition", "HitPosition", "Hit", "Position"}) do
+            local valueType = typeof(payload[key])
+            if valueType == "Vector3" or valueType == "CFrame" then
+                replacement = replacement or table.clone(payload)
+                replacement[key] = valueType == "CFrame" and CFrame.new(position) or position
+            end
+        end
+    end
+    if replacement == nil then
+        StaticRuntime.aimStatus = "Unsupported aim payload: " .. command
+        return nil
+    end
+    StaticRuntime.aimStatus = "Redirecting: " .. command
+    StaticRuntime.lastRedirect = os.clock()
+    return table.pack(command, replacement, select(3, ...))
+end
 function StaticRuntime.installNamecall()
     if type(getnamecallmethod) ~= "function" then return false end
     local previous
     local callback = StaticRuntime.wrap(function(self, ...)
-        -- No argument table or command scan on unrelated calls.
         if getnamecallmethod() == "FireServer" then
-            local command = select(1, ...)
-            if type(command) == "string" and StaticRuntime.aimCommands[command] then
-                Argument = command
-                if Static.Tech.Enabled and Static.Tech.LockType == "Namecall"
-                    and not Static.Tech.AntiAimViewer then
-                    local position = TargetFuturePosition()
-                    if position then return previous(self, command, position, select(3, ...)) end
-                end
-            end
+            local redirected = StaticRuntime.routeAim(self, ...)
+            if redirected then return previous(self, table.unpack(redirected, 1, redirected.n)) end
         end
         return previous(self, ...)
     end)
@@ -2267,12 +2330,27 @@ function StaticRuntime.installNamecall()
         setreadonly(metatable, false)
         metatable.__namecall = callback
         setreadonly(metatable, true)
-    else
-        return false
-    end
+    else return false end
     return true
 end
+function StaticRuntime.installDirectFire()
+    if type(hookfunction) ~= "function" then return false end
+    local probe = Instance.new("RemoteEvent")
+    local fire = probe.FireServer
+    probe:Destroy()
+    local previous
+    previous = hookfunction(fire, StaticRuntime.wrap(function(self, ...)
+        local redirected = StaticRuntime.routeAim(self, ...)
+        if redirected then return previous(self, table.unpack(redirected, 1, redirected.n)) end
+        return previous(self, ...)
+    end))
+    return true
+end
+
 local hookOK, hookInstalled = pcall(StaticRuntime.installNamecall)
+StaticRuntime.namecallReady = hookOK and hookInstalled
+local directOK, directInstalled = pcall(StaticRuntime.installDirectFire)
+StaticRuntime.directReady = directOK and directInstalled
 if not hookOK or not hookInstalled then
     warn("Static.cc: Namecall hook unavailable in this executor")
 end
@@ -2296,10 +2374,10 @@ function StaticRuntime.bindCharacter(character)
     local function bind(tool)
         if not tool:IsA("Tool") or StaticRuntime.toolConnections[tool] then return end
         StaticRuntime.toolConnections[tool] = tool.Activated:Connect(function()
-            if Static.Tech.Enabled and Static.Tech.LockType == "Namecall" and Static.Tech.AntiAimViewer
-                and MainEvent and Argument then
-                local position = TargetFuturePosition()
-                if position then MainEvent:FireServer(Argument, position) end
+            StaticRuntime.lastShot = os.clock()
+            if Static.Tech.Enabled then
+                StaticRuntime.predictedFrame = -1
+                TargetFuturePosition()
             end
         end)
     end
@@ -2866,16 +2944,100 @@ end)
 tool_activated(LocalPlayer.Character)
 
 
-RunService.Heartbeat:Connect(LPH_JIT(function()
-   updateBreatheEffect()
-
- if Static.Tech.cframespeedtoggle and game.Players.LocalPlayer.Character:FindFirstChild("Humanoid") then
-        local humanoidRootPart = game.Players.LocalPlayer.Character.HumanoidRootPart
-        local moveDirection = game.Players.LocalPlayer.Character.Humanoid.MoveDirection
-        
-        humanoidRootPart.CFrame = humanoidRootPart.CFrame + moveDirection * (Static.Tech.speedvalue / 0.5)
+function StaticRuntime.speedStep(deltaTime)
+    if not Static.Tech.cframespeedtoggle or StaticRuntime.flyEnabled or TargetAimbot.CSync.Enabled then return end
+    local character = LocalPlayer.Character
+    local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+    local root = character and character:FindFirstChild("HumanoidRootPart")
+    if not humanoid or humanoid.Health <= 0 or not root or root.Anchored or humanoid.SeatPart then return end
+    local direction = humanoid.MoveDirection
+    if direction.Magnitude <= 0 then return end
+    -- Studs per second, with a bounded step after a stalled frame.
+    local speed = math.clamp(tonumber(Static.Tech.speedvalue) or 1, 0, 5) * 30
+    root.CFrame += direction * speed * math.clamp(deltaTime, 0, 0.05)
+end
+function StaticRuntime.setWalkSpeed(enabled)
+    StaticRuntime.walkEnabled = enabled
+    if StaticRuntime.walkHumanoid and StaticRuntime.walkHumanoid.Parent and StaticRuntime.walkOriginal then
+        StaticRuntime.walkHumanoid.WalkSpeed = StaticRuntime.walkOriginal
     end
-end)) 
+    StaticRuntime.walkHumanoid, StaticRuntime.walkOriginal = nil, nil
+    if not enabled then return end
+    local character = LocalPlayer.Character
+    local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+    if humanoid then
+        StaticRuntime.walkHumanoid, StaticRuntime.walkOriginal = humanoid, humanoid.WalkSpeed
+        humanoid.WalkSpeed = math.clamp(tonumber(Static.Tech.WalkSpeed) or 32, 0, 100)
+    end
+end
+function StaticRuntime.stopFly()
+    StaticRuntime.flyEnabled = false
+    if StaticRuntime.flyStep then StaticRuntime.flyStep:Disconnect(); StaticRuntime.flyStep = nil end
+    for _, key in ipairs({"flyVelocity", "flyOrientation", "flyAttachment"}) do
+        if StaticRuntime[key] then StaticRuntime[key]:Destroy(); StaticRuntime[key] = nil end
+    end
+    local humanoid = StaticRuntime.flyHumanoid
+    if humanoid and humanoid.Parent then
+        humanoid.PlatformStand = StaticRuntime.flyPlatformStand
+        humanoid.AutoRotate = StaticRuntime.flyAutoRotate
+        humanoid:ChangeState(Enum.HumanoidStateType.GettingUp)
+    end
+    StaticRuntime.flyHumanoid = nil
+end
+function StaticRuntime.setFly(enabled)
+    StaticRuntime.stopFly()
+    if not enabled then return end
+    local character = LocalPlayer.Character
+    local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+    local root = character and character:FindFirstChild("HumanoidRootPart")
+    if not humanoid or not root or humanoid.Health <= 0 then return end
+    StaticRuntime.flyEnabled, StaticRuntime.flyHumanoid = true, humanoid
+    StaticRuntime.flyPlatformStand, StaticRuntime.flyAutoRotate = humanoid.PlatformStand, humanoid.AutoRotate
+    humanoid.PlatformStand, humanoid.AutoRotate = true, false
+    local attachment = Instance.new("Attachment", root)
+    local velocity = Instance.new("LinearVelocity", root)
+    velocity.Attachment0 = attachment
+    velocity.RelativeTo = Enum.ActuatorRelativeTo.World
+    velocity.MaxForce = math.max(root.AssemblyMass * Workspace.Gravity * 5, 10000)
+    velocity.VectorVelocity = Vector3.zero
+    local orientation = Instance.new("AlignOrientation", root)
+    orientation.Attachment0 = attachment
+    orientation.Mode = Enum.OrientationAlignmentMode.OneAttachment
+    orientation.MaxTorque, orientation.Responsiveness = 100000, 20
+    StaticRuntime.flyVelocity, StaticRuntime.flyOrientation, StaticRuntime.flyAttachment = velocity, orientation, attachment
+    StaticRuntime.flyStep = RunService.Heartbeat:Connect(function()
+        if StaticRuntime.flyVelocity ~= velocity then return end
+        if LocalPlayer.Character ~= character or not root.Parent or humanoid.Health <= 0 then
+            StaticRuntime.stopFly(); return
+        end
+        local camera = Workspace.CurrentCamera
+        if not camera then return end
+        local move = humanoid.MoveDirection
+        local look = camera.CFrame.LookVector
+        local flatLook = Vector3.new(look.X, 0, look.Z)
+        local vertical = 0
+        if flatLook.Magnitude > 0.001 then vertical = move:Dot(flatLook.Unit) * look.Y end
+        if UserInputService:IsKeyDown(Enum.KeyCode.Space) or humanoid.Jump then vertical += 1 end
+        if UserInputService:IsKeyDown(Enum.KeyCode.LeftControl) then vertical -= 1 end
+        local desired = Vector3.new(move.X, vertical, move.Z)
+        if desired.Magnitude > 1 then desired = desired.Unit end
+        velocity.VectorVelocity = desired * math.clamp((tonumber(Static.Tech.speedvalue) or 1) * 30, 0, 150)
+        orientation.CFrame = camera.CFrame.Rotation
+    end)
+end
+LocalPlayer.CharacterAdded:Connect(function(character)
+    StaticRuntime.stopFly()
+    if StaticRuntime.walkEnabled then
+        task.spawn(function()
+            character:WaitForChild("Humanoid", 5)
+            if LocalPlayer.Character == character then StaticRuntime.setWalkSpeed(true) end
+        end)
+    end
+end)
+RunService.Heartbeat:Connect(LPH_JIT(function(deltaTime)
+    updateBreatheEffect()
+    StaticRuntime.speedStep(deltaTime)
+end))
 
 GetClosestToMouse = function()
             local TargetPlr, Closest = nil, math.huge
@@ -3224,6 +3386,7 @@ local dick = os.date("%Y-%m-%d")
 
 
 
+Library:ChangeAccent(Color3.fromRGB(239, 177, 225))
 local RealColor = "#" .. Library.Accent:ToHex()
 
 local Window = Library:Window({
@@ -3331,6 +3494,11 @@ TargetAimSection:Toggle({
 Flag = "Lock",
     Callback = function(a)
         Static.Tech.Enabled = a
+        if a then
+            if not TargetPlr then TargetPlr = findClosestPlayer() end
+            if TargetPlr then TargBindEnabled = true end
+            Library:Notification(TargetPlr and ("Aim target: " .. TargetPlr.DisplayName) or "Choose a target with Lock Button", 3)
+        end
     end
 })
 
@@ -3380,15 +3548,17 @@ Flag = "Auto Air Delay",
 TargetAimSection:List({
     Name = "Lock Method",
 Flag = "Locking Method",
-    Options = {
-        "Index", 
-        "Namecall"
-    },
+    Options = {"Auto", "Index", "Namecall"},
     Default = Static.Tech.LockType,
     Callback = function(a)
         Static.Tech.LockType = a
     end
 })
+
+TargetAimSection:Button({Name = "Aim status", Callback = function()
+    Library:Notification(StaticRuntime.aimStatus .. " | Namecall: " .. tostring(StaticRuntime.namecallReady)
+        .. " | Direct: " .. tostring(StaticRuntime.directReady), 6)
+end})
 
 local BulletHaha = SubPage1:Section({Name = "Gun Modification", Side = "Left"})
 
@@ -3825,49 +3995,18 @@ Flag = "Macro Speed",
 MTSectionS:Divider({Name = "Blatant"})
 
 
-MTSectionS:Button({Name = "Load WalkSpeed", Callback = function()
-    if Macro23 then
-        Library:Notification("Already Loaded.", 3)
-        return
+MTSectionS:Slider({Name = "Walk Speed", Flag = "StaticWalkSpeed", Min = 0, Max = 100, Default = 32,
+    Callback = function(value)
+        Static.Tech.WalkSpeed = value
+        local humanoid = StaticRuntime.walkHumanoid
+        if StaticRuntime.walkEnabled and humanoid and humanoid.Parent then humanoid.WalkSpeed = value end
     end
-
-
-Macro23 = true
-
-MakeButton("WalkSpeed", Color3.fromRGB(255, 255, 255), function(a)
-dog = a
-if dog then
-
-    local humanoid = LocalPlayer.Character:WaitForChild("Humanoid")
-
-    humanoid.WalkSpeed = Static.Tech.MacroSpeed * 1000
-    humanoid.JumpPower = 80
-
-if not dog then
-humanoid.WalkSpeed = 18
-    humanoid.JumpPower = 55
-end
-
-    humanoid:GetPropertyChangedSignal("WalkSpeed"):Connect(function()
-if dog then
-        humanoid.WalkSpeed = Static.Tech.MacroSpeed * 1000
-
-end
-    end)
-    humanoid:GetPropertyChangedSignal("JumpPower"):Connect(function()
-if dog then
-        humanoid.JumpPower = 90
-
-end
-    end)
-end
-end)
-
-end}) 
-    
-
-
-
+})
+MTSectionS:Button({Name = "Load WalkSpeed", Callback = function()
+    if Macro23 then Library:Notification("Already Loaded.", 3); return end
+    Macro23 = true
+    MakeButton("WalkSpeed", Color3.fromRGB(255,255,255), StaticRuntime.setWalkSpeed)
+end})
 
 local MTP = SubPage4:Section({Name = "Load", Side = "Left"})
 MTP:Button({
@@ -3902,7 +4041,29 @@ MTP:Button({
         ImageButton.BackgroundColor3 = Color3.fromRGB(20, 20, 20)
         ImageButton.BackgroundTransparency = 0.5
         ImageButton.Size = UDim2.new(0, 90, 0, 90)
-        ImageButton.Image = "rbxassetid://96086736054343"
+        ImageButton.Image = ""
+        ImageButton.ImageColor3 = Color3.new(1, 1, 1)
+        local lockBody = Instance.new("Frame", ImageButton)
+        lockBody.Name = "WhiteLockBody"
+        lockBody.BackgroundColor3, lockBody.BorderSizePixel = Color3.new(1,1,1), 0
+        lockBody.Position, lockBody.Size = UDim2.fromScale(0.28, 0.43), UDim2.fromScale(0.44, 0.35)
+        local bodyCorner = Instance.new("UICorner", lockBody)
+        bodyCorner.CornerRadius = UDim.new(0, 5)
+        local shackle = Instance.new("Frame", ImageButton)
+        shackle.Name, shackle.BackgroundTransparency = "WhiteLockShackle", 1
+        shackle.Position, shackle.Size = UDim2.fromScale(0.35, 0.23), UDim2.fromScale(0.30, 0.36)
+        local shackleCorner = Instance.new("UICorner", shackle)
+        shackleCorner.CornerRadius = UDim.new(0.5, 0)
+        local shackleStroke = Instance.new("UIStroke", shackle)
+        shackleStroke.Color, shackleStroke.Thickness = Color3.new(1,1,1), 4
+        local hole = Instance.new("Frame", lockBody)
+        hole.BackgroundColor3, hole.BorderSizePixel = Color3.fromRGB(20,20,20), 0
+        hole.Position, hole.Size = UDim2.fromScale(0.45,0.28), UDim2.fromScale(0.1,0.45)
+        function StaticRuntime.setLockState(locked)
+            shackle.Rotation = locked and 0 or -24
+            shackle.Position = locked and UDim2.fromScale(0.35,0.23) or UDim2.fromScale(0.30,0.20)
+        end
+        StaticRuntime.setLockState(false)
         ImageButton.Position = UDim2.new(0.5, -25, 0.5, -25)
 
         local Ui2corner = Instance.new("UICorner")
@@ -3971,7 +4132,7 @@ end
             if TargetAimbot.LookAt then
                 LocalPlayer.Character.Humanoid.AutoRotate = true
             end
-            ImageButton.Image = "rbxassetid://140623923630784"
+            StaticRuntime.setLockState(false)
             Library:Notification("Untargeted", 2)
         else
             if Closest then
@@ -3988,7 +4149,7 @@ end
                     return
                end
                 
-                ImageButton.Image = "rbxassetid://96086736054343"
+                StaticRuntime.setLockState(true)
                 Library:Notification("Target Locked: <font color='" .. RealColor .. "'>" .. tostring(TargetPlr.DisplayName) .. "</font>", 2)
             else
                 Library:Notification("No target found", 2)
@@ -5214,263 +5375,16 @@ Dog11:Button({
     end
 })
 
-Dog11:Button({
-    Name = "Load Fly",
-    Callback = function()
-        if Macro2 then
-            Library:Notification("Already Loaded.", 3)
-            return
-        end
-
-        Macro2 = true
-
-
-
-
-speeds = Static.Tech.speedvalue
-
-local speaker = game:GetService("Players").LocalPlayer
-
-local chr = game.Players.LocalPlayer.Character
-local hum = chr and chr:FindFirstChildWhichIsA("Humanoid")
-
-nowe = false
-
-
-
-
-
-
-MakeButton("Fly", Color3.fromRGB(255, 0, 155), function(state)
-niga2 = state
-
-            
-        
-
-
-
-	if nowe == true then
-		nowe = false
-
-		speaker.Character.Humanoid:SetStateEnabled(Enum.HumanoidStateType.Climbing,true)
-		speaker.Character.Humanoid:SetStateEnabled(Enum.HumanoidStateType.FallingDown,true)
-		speaker.Character.Humanoid:SetStateEnabled(Enum.HumanoidStateType.Flying,true)
-		speaker.Character.Humanoid:SetStateEnabled(Enum.HumanoidStateType.Freefall,true)
-		speaker.Character.Humanoid:SetStateEnabled(Enum.HumanoidStateType.GettingUp,true)
-		speaker.Character.Humanoid:SetStateEnabled(Enum.HumanoidStateType.Jumping,true)
-		speaker.Character.Humanoid:SetStateEnabled(Enum.HumanoidStateType.Landed,true)
-		speaker.Character.Humanoid:SetStateEnabled(Enum.HumanoidStateType.Physics,true)
-		speaker.Character.Humanoid:SetStateEnabled(Enum.HumanoidStateType.PlatformStanding,true)
-		speaker.Character.Humanoid:SetStateEnabled(Enum.HumanoidStateType.Ragdoll,true)
-		speaker.Character.Humanoid:SetStateEnabled(Enum.HumanoidStateType.Running,true)
-		speaker.Character.Humanoid:SetStateEnabled(Enum.HumanoidStateType.RunningNoPhysics,true)
-		speaker.Character.Humanoid:SetStateEnabled(Enum.HumanoidStateType.Seated,true)
-		speaker.Character.Humanoid:SetStateEnabled(Enum.HumanoidStateType.StrafingNoPhysics,true)
-		speaker.Character.Humanoid:SetStateEnabled(Enum.HumanoidStateType.Swimming,true)
-		speaker.Character.Humanoid:ChangeState(Enum.HumanoidStateType.RunningNoPhysics)
-	else 
-		nowe = true
-
-
-
-		for i = 1, speeds do
-			spawn(function()
-
-				local hb = game:GetService("RunService").Heartbeat	
-
-
-				tpwalking = true
-				local chr = game.Players.LocalPlayer.Character
-				local hum = chr and chr:FindFirstChildWhichIsA("Humanoid")
-				while tpwalking and hb:Wait() and chr and hum and hum.Parent do
-					if hum.MoveDirection.Magnitude > 0 then
-						chr:TranslateBy(hum.MoveDirection)
-					end
-				end
-
-			end)
-		end
-		game.Players.LocalPlayer.Character.Animate.Disabled = true
-		local Char = game.Players.LocalPlayer.Character
-		local Hum = Char:FindFirstChildOfClass("Humanoid") or Char:FindFirstChildOfClass("AnimationController")
-
-		for i,v in next, Hum:GetPlayingAnimationTracks() do
-			v:AdjustSpeed(0)
-		end
-		speaker.Character.Humanoid:SetStateEnabled(Enum.HumanoidStateType.Climbing,false)
-		speaker.Character.Humanoid:SetStateEnabled(Enum.HumanoidStateType.FallingDown,false)
-		speaker.Character.Humanoid:SetStateEnabled(Enum.HumanoidStateType.Flying,false)
-		speaker.Character.Humanoid:SetStateEnabled(Enum.HumanoidStateType.Freefall,false)
-		speaker.Character.Humanoid:SetStateEnabled(Enum.HumanoidStateType.GettingUp,false)
-		speaker.Character.Humanoid:SetStateEnabled(Enum.HumanoidStateType.Jumping,false)
-		speaker.Character.Humanoid:SetStateEnabled(Enum.HumanoidStateType.Landed,false)
-		speaker.Character.Humanoid:SetStateEnabled(Enum.HumanoidStateType.Physics,false)
-		speaker.Character.Humanoid:SetStateEnabled(Enum.HumanoidStateType.PlatformStanding,false)
-		speaker.Character.Humanoid:SetStateEnabled(Enum.HumanoidStateType.Ragdoll,false)
-		speaker.Character.Humanoid:SetStateEnabled(Enum.HumanoidStateType.Running,false)
-		speaker.Character.Humanoid:SetStateEnabled(Enum.HumanoidStateType.RunningNoPhysics,false)
-		speaker.Character.Humanoid:SetStateEnabled(Enum.HumanoidStateType.Seated,false)
-		speaker.Character.Humanoid:SetStateEnabled(Enum.HumanoidStateType.StrafingNoPhysics,false)
-		speaker.Character.Humanoid:SetStateEnabled(Enum.HumanoidStateType.Swimming,false)
-		speaker.Character.Humanoid:ChangeState(Enum.HumanoidStateType.Swimming)
-	end
-
-
-
-
-	if game:GetService("Players").LocalPlayer.Character:FindFirstChildOfClass("Humanoid").RigType == Enum.HumanoidRigType.R6 then
-
-
-
-		local plr = game.Players.LocalPlayer
-		local torso = plr.Character.Torso
-		local flying = true
-		local deb = true
-		local ctrl = {f = 0, b = 0, l = 0, r = 0}
-		local lastctrl = {f = 0, b = 0, l = 0, r = 0}
-		local maxspeed = 50
-		local speed = 0
-
-
-		local bg = Instance.new("BodyGyro", torso)
-		bg.P = 9e4
-		bg.maxTorque = Vector3.new(9e9, 9e9, 9e9)
-		bg.cframe = torso.CFrame
-		local bv = Instance.new("BodyVelocity", torso)
-		bv.velocity = Vector3.new(0,0.1,0)
-		bv.maxForce = Vector3.new(9e9, 9e9, 9e9)
-		if nowe == true then
-			plr.Character.Humanoid.PlatformStand = true
-		end
-		while nowe == true or game:GetService("Players").LocalPlayer.Character.Humanoid.Health == 0 do
-			game:GetService("RunService").RenderStepped:Wait()
-
-			if ctrl.l + ctrl.r ~= 0 or ctrl.f + ctrl.b ~= 0 then
-				speed = speed+.5+(speed/maxspeed)
-				if speed > maxspeed then
-					speed = maxspeed
-				end
-			elseif not (ctrl.l + ctrl.r ~= 0 or ctrl.f + ctrl.b ~= 0) and speed ~= 0 then
-				speed = speed-1
-				if speed < 0 then
-					speed = 0
-				end
-			end
-			if (ctrl.l + ctrl.r) ~= 0 or (ctrl.f + ctrl.b) ~= 0 then
-				bv.velocity = ((game.Workspace.CurrentCamera.CoordinateFrame.lookVector * (ctrl.f+ctrl.b)) + ((game.Workspace.CurrentCamera.CoordinateFrame * CFrame.new(ctrl.l+ctrl.r,(ctrl.f+ctrl.b)*.2,0).p) - game.Workspace.CurrentCamera.CoordinateFrame.p))*speed
-				lastctrl = {f = ctrl.f, b = ctrl.b, l = ctrl.l, r = ctrl.r}
-			elseif (ctrl.l + ctrl.r) == 0 and (ctrl.f + ctrl.b) == 0 and speed ~= 0 then
-				bv.velocity = ((game.Workspace.CurrentCamera.CoordinateFrame.lookVector * (lastctrl.f+lastctrl.b)) + ((game.Workspace.CurrentCamera.CoordinateFrame * CFrame.new(lastctrl.l+lastctrl.r,(lastctrl.f+lastctrl.b)*.2,0).p) - game.Workspace.CurrentCamera.CoordinateFrame.p))*speed
-			else
-				bv.velocity = Vector3.new(0,0,0)
-			end
-			--	game.Players.LocalPlayer.Character.Animate.Disabled = true
-			bg.cframe = game.Workspace.CurrentCamera.CoordinateFrame * CFrame.Angles(-math.rad((ctrl.f+ctrl.b)*50*speed/maxspeed),0,0)
-		end
-		ctrl = {f = 0, b = 0, l = 0, r = 0}
-		lastctrl = {f = 0, b = 0, l = 0, r = 0}
-		speed = 0
-		bg:Destroy()
-		bv:Destroy()
-		plr.Character.Humanoid.PlatformStand = false
-		game.Players.LocalPlayer.Character.Animate.Disabled = false
-		tpwalking = false
-
-
-
-
-	else
-		local plr = game.Players.LocalPlayer
-		local UpperTorso = plr.Character.UpperTorso
-		local flying = true
-		local deb = true
-		local ctrl = {f = 0, b = 0, l = 0, r = 0}
-		local lastctrl = {f = 0, b = 0, l = 0, r = 0}
-		local maxspeed = 50
-		local speed = 0
-
-
-		local bg = Instance.new("BodyGyro", UpperTorso)
-		bg.P = 9e4
-		bg.maxTorque = Vector3.new(9e9, 9e9, 9e9)
-		bg.cframe = UpperTorso.CFrame
-		local bv = Instance.new("BodyVelocity", UpperTorso)
-		bv.velocity = Vector3.new(0,0.1,0)
-		bv.maxForce = Vector3.new(9e9, 9e9, 9e9)
-		if nowe == true then
-			plr.Character.Humanoid.PlatformStand = true
-		end
-		while nowe == true or game:GetService("Players").LocalPlayer.Character.Humanoid.Health == 0 do
-			wait()
-
-			if ctrl.l + ctrl.r ~= 0 or ctrl.f + ctrl.b ~= 0 then
-				speed = speed+.5+(speed/maxspeed)
-				if speed > maxspeed then
-					speed = maxspeed
-				end
-			elseif not (ctrl.l + ctrl.r ~= 0 or ctrl.f + ctrl.b ~= 0) and speed ~= 0 then
-				speed = speed-1
-				if speed < 0 then
-					speed = 0
-				end
-			end
-			if (ctrl.l + ctrl.r) ~= 0 or (ctrl.f + ctrl.b) ~= 0 then
-				bv.velocity = ((game.Workspace.CurrentCamera.CoordinateFrame.lookVector * (ctrl.f+ctrl.b)) + ((game.Workspace.CurrentCamera.CoordinateFrame * CFrame.new(ctrl.l+ctrl.r,(ctrl.f+ctrl.b)*.2,0).p) - game.Workspace.CurrentCamera.CoordinateFrame.p))*speed
-				lastctrl = {f = ctrl.f, b = ctrl.b, l = ctrl.l, r = ctrl.r}
-			elseif (ctrl.l + ctrl.r) == 0 and (ctrl.f + ctrl.b) == 0 and speed ~= 0 then
-				bv.velocity = ((game.Workspace.CurrentCamera.CoordinateFrame.lookVector * (lastctrl.f+lastctrl.b)) + ((game.Workspace.CurrentCamera.CoordinateFrame * CFrame.new(lastctrl.l+lastctrl.r,(lastctrl.f+lastctrl.b)*.2,0).p) - game.Workspace.CurrentCamera.CoordinateFrame.p))*speed
-			else
-				bv.velocity = Vector3.new(0,0,0)
-			end
-
-			bg.cframe = game.Workspace.CurrentCamera.CoordinateFrame * CFrame.Angles(-math.rad((ctrl.f+ctrl.b)*50*speed/maxspeed),0,0)
-		end
-		ctrl = {f = 0, b = 0, l = 0, r = 0}
-		lastctrl = {f = 0, b = 0, l = 0, r = 0}
-		speed = 0
-		bg:Destroy()
-		bv:Destroy()
-		plr.Character.Humanoid.PlatformStand = false
-		game.Players.LocalPlayer.Character.Animate.Disabled = false
-		tpwalking = false
-
-
-
-	end
-
-
-
-
-
-end)
-
-
-
-game:GetService("Players").LocalPlayer.CharacterAdded:Connect(function(char)
-	wait(0.7)
-	game.Players.LocalPlayer.Character.Humanoid.PlatformStand = false
-	game.Players.LocalPlayer.Character.Animate.Disabled = false
-
-end)
-
-
-
-        
-    end
+Dog11:Button({Name = "Load Fly", Callback = function()
+    if Macro2 then Library:Notification("Already Loaded.", 3); return end
+    Macro2 = true
+    MakeButton("Fly", Color3.fromRGB(255,255,255), StaticRuntime.setFly)
+end})
+Dog11:Slider({Name = "Movement Speed", Flag = "StaticMovementSpeed", Min = 0, Max = 5, Default = 1,
+    Decimals = 0.1, Callback = function(value) Static.Tech.speedvalue = value end
 })
 
-Dog11:Slider({
-    Name = "Speed",
-Flag = "Fly CFrame Speed",
-    Min = 0,
-    Max = 10,
-    Default = 3,
-    Suffix = "%",
-    Decimals = 000.1,
-    Callback = function(a)
-        Static.Tech.speedvalue = a
-    end
-})
+
 local CSyncSection = SubPage6:Section({Name = "CSync", Side = "Right"})
 CSyncSection:Toggle({
     Name = "Enabled",
@@ -5856,6 +5770,79 @@ end
 
 Library:SetOpen(false)
 
+-- Apply the reference palette to the existing control tree, preserving callbacks and tabs.
+function StaticBoot.applyDesign(window)
+    local root = Library.ScreenGUI or (Library.Holder and Library.Holder:FindFirstAncestorOfClass("ScreenGui"))
+    if not root then return end
+    local palette = {
+        AccentOutline = Color3.fromRGB(12, 12, 15), Inline = Color3.fromRGB(20, 20, 24),
+        HolderOutline = Color3.fromRGB(25, 25, 29), HolderInline = Color3.fromRGB(15, 15, 18),
+        PageOutline = Color3.fromRGB(17, 17, 20), PageInline = Color3.fromRGB(17, 17, 20),
+        SectionOutline = Color3.fromRGB(35, 35, 41), SectionInline = Color3.fromRGB(20, 20, 24),
+        Outline = Color3.fromRGB(47, 47, 54), ButtonInline = Color3.fromRGB(24, 24, 29),
+        NewButton = Color3.fromRGB(37, 37, 43),
+    }
+    local function round(object, radius)
+        if object:FindFirstChild("StaticCorner") then return end
+        local corner = Instance.new("UICorner")
+        corner.Name, corner.CornerRadius, corner.Parent = "StaticCorner", UDim.new(0, radius), object
+    end
+    local function style(object)
+        if object:GetAttribute("StaticStyled") or not object:IsA("GuiObject") then return end
+        object:SetAttribute("StaticStyled", true)
+        object.BorderSizePixel = 0
+        local parent = object.Parent
+        local toggle = object:FindFirstAncestor("NewToggle")
+        if palette[object.Name] then
+            object.BackgroundColor3 = palette[object.Name]
+            if object.BackgroundTransparency < 1 then round(object, toggle and 20 or 7) end
+        end
+        if object.Name == "Accent" and object:IsA("Frame") then
+            if parent and parent.Name == "SectionInline" then
+                object.BackgroundTransparency = 1
+            else
+                round(object, toggle and 20 or 6)
+            end
+        end
+        if object:IsA("TextLabel") or object:IsA("TextButton") or object:IsA("TextBox") then
+            object.TextStrokeTransparency = 1
+            object.Font = Enum.Font.GothamMedium
+            if object.TextColor3 ~= Library.Accent and object.TextTransparency < 1 then
+                object.TextColor3 = Color3.fromRGB(227, 226, 234)
+            end
+        end
+        if object:IsA("ScrollingFrame") then
+            object.ScrollBarThickness = 3
+            object.ScrollBarImageColor3 = Library.Accent
+        end
+        if object.Name == "NewToggle" then
+            -- Keep the complete row clickable on touch; round its existing indicator.
+            local outline = object:FindFirstChild("Outline")
+            if outline then round(outline, 20) end
+        end
+    end
+    -- The window shell stays dark when the user changes the accent color.
+    if Library.ThemeObjects then
+        for index = #Library.ThemeObjects, 1, -1 do
+            local object = Library.ThemeObjects[index]
+            if typeof(object) == "Instance" and object.Name == "AccentOutline" then table.remove(Library.ThemeObjects, index) end
+        end
+    end
+    for _, object in ipairs(root:GetDescendants()) do style(object) end
+    root.DescendantAdded:Connect(function(object) task.defer(style, object) end)
+    local base = window.Elements and window.Elements.Base or Library.Holder
+    if base then
+        -- Keep the original window dimensions and both section columns.
+        round(base, 10)
+        local stroke = Instance.new("UIStroke")
+        stroke.Name, stroke.Color, stroke.Thickness, stroke.Parent = "StaticBorder", Color3.fromRGB(60, 53, 65), 1, base
+        local inline = base:FindFirstChild("Inline")
+        local title = inline and inline:FindFirstChild("Title")
+        if title then title.Text = "Static.<font color='#efb1e1'>cc</font>  /  CONTROL PANEL" end
+    end
+end
+StaticBoot.applyDesign(Window)
+
 local Ui22 = Instance.new("ScreenGui")
 Ui22.Name = "Ui22"
 Ui22.Parent = game.CoreGui
@@ -5870,7 +5857,24 @@ Image3.Draggable = true
 Image3.BackgroundColor3 = Color3.fromRGB(20, 20, 20)
 Image3.BackgroundTransparency = 1
 Image3.Size = UDim2.new(0, 90, 0, 90)
-Image3.Image = "rbxassetid://92324433288253"
+Image3.Image = ""
+Image3.ImageColor3 = Color3.new(1,1,1)
+Image3.ScaleType = Enum.ScaleType.Fit
+-- A local asset is downloaded once; the rest of the interface is ready immediately.
+task.spawn(function()
+    local ok, asset = pcall(function()
+        local resolver = getcustomasset or getsynasset
+        if not resolver then return nil end
+        local path = "Static/Cache/static-logo-v1.png"
+        if not isfolder("Static") then makefolder("Static") end
+        if not isfolder("Static/Cache") then makefolder("Static/Cache") end
+        if not isfile(path) then
+            writefile(path, game:HttpGet("https://raw.githubusercontent.com/usinglua/Static.cc/main/assets/static-logo.png"))
+        end
+        return resolver(path)
+    end)
+    if ok and asset then Image3.Image = asset end
+end)
 Image3.Position = UDim2.new(1, -95, 0, 5)
 
 
@@ -5887,9 +5891,8 @@ local Ui2corner = Instance.new("UICorner")
 Ui2corner.CornerRadius = UDim.new(0.2, 0)
 Ui2corner.Parent = Image3
 
-Image3.MouseButton1Click:Connect(function()
-    Open = not Open
-    Library:SetOpen(Open)
+Image3.Activated:Connect(function()
+    Library:SetOpen(not Library.Open)
 end)
 
 

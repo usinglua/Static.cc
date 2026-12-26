@@ -18,6 +18,12 @@ fixture = fixture.replace('-- INSERT_NAMECALL', () => extract(
     'local Argument\nStaticRuntime.aimCommands =', 'local hookOK, hookInstalled'));
 fixture = fixture.replace('-- INSERT_ESP_CHECK', () => extract(
     'function player:Check()', 'function player:Step(delta)'));
+fixture = fixture.replace('-- INSERT_MOVEMENT', () => extract(
+    'function StaticRuntime.speedStep(deltaTime)', 'function StaticRuntime.stopFly()'));
+fixture = fixture.replace('-- INSERT_BOOT_CACHE', () => extract(
+    'local StaticBoot = {jobs = {}, cache = "Static/Cache"}', 'StaticBoot.cursorURL ='));
+fixture = fixture.replace('-- INSERT_FLY_CLEANUP', () => extract(
+    'function StaticRuntime.stopFly()', 'function StaticRuntime.setFly(enabled)'));
 const directory = await mkdtemp(join(tmpdir(), 'static-aim-test-'));
 try {
     const path = join(directory, 'test.luau');

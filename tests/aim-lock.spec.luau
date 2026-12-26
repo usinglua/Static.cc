@@ -70,6 +70,24 @@ local function hookmetamethod(_,_,callback)
     end
 end
 local game={}
+local MainEvent
+local CFrame = {new=function(position) return {mockType="CFrame",Position=position} end}
+local function typeof(value)
+    if getmetatable(value)==vectorMT then return "Vector3" end
+    if type(value)=="table" and value.mockType then return value.mockType end
+    return type(value)
+end
+local directHook, directForwarded
+local function hookfunction(_,callback)
+    directHook=callback
+    return function(self,...)
+        directForwarded=table.pack(self,...)
+        return "direct-forwarded"
+    end
+end
+local Instance={new=function()
+    return {FireServer=function() end,Destroy=function() end}
+end}
 StaticRuntime.wrap=function(callback) return callback end
 -- INSERT_NAMECALL
 assert(StaticRuntime.installNamecall())
@@ -91,11 +109,59 @@ end)
 test("disabled aim passes unchanged",function()
     Static.Tech.Enabled=false;hooked(remote,"UpdateMousePos",42);assert(forwarded[3]==42);Static.Tech.Enabled=true
 end)
-test("anti aim viewer passes original call",function()
-    Static.Tech.AntiAimViewer=true;hooked(remote,"UpdateMousePos",42);assert(forwarded[3]==42);Static.Tech.AntiAimViewer=false
+test("anti aim viewer cannot disable redirection",function()
+    Static.Tech.AntiAimViewer=true
+    hooked(remote,"UpdateMousePos",Vector3.zero)
+    near(forwarded[3].X,101)
+    Static.Tech.AntiAimViewer=false
 end)
 test("missing target never replaces remote position with nil",function()
     TargetPlr=nil;hooked(remote,"UpdateMousePos",42);assert(forwarded[3]==42)
+end)
+test("Auto mode redirects mouse data",function()
+    Static.Tech.LockType="Auto";TargetPlr=makeTarget(100,10,0);advance(0.01)
+    hooked(remote,"UpdateMousePos",Vector3.zero);near(forwarded[3].X,101)
+end)
+test("CFrame payload remains a CFrame",function()
+    hooked(remote,"UpdateMousePos",CFrame.new(Vector3.zero));assert(typeof(forwarded[3])=="CFrame");near(forwarded[3].Position.X,101)
+end)
+test("named packet fields change without mutating origin or source",function()
+    local origin=Vector3.new(9,8,7)
+    local payload={HitPosition=Vector3.zero,Origin=origin,Extra=123}
+    hooked(remote,"UpdateMousePos",payload)
+    assert(forwarded[3]~=payload and payload.HitPosition==Vector3.zero)
+    near(forwarded[3].HitPosition.X,101);assert(forwarded[3].Origin==origin and forwarded[3].Extra==123)
+end)
+test("shot routing is scoped to the weapon remote",function()
+    MainEvent=remote
+    hooked(remote,"Shoot",Vector3.zero);near(forwarded[3].X,101)
+    local unrelated={};hooked(unrelated,"Shoot",Vector3.zero);assert(forwarded[3]==Vector3.zero)
+end)
+test("ShootGun updates hit point and part while preserving muzzle origin",function()
+    MainEvent=remote
+    local handle={mockType="Instance",IsA=function(_,kind) return kind=="BasePart" end}
+    local origin=Vector3.new(2,3,4)
+    local oldHit={}
+    local normal=Vector3.new(0,1,0)
+    hooked(remote,"ShootGun",handle,origin,Vector3.zero,oldHit,normal,"extra")
+    assert(forwarded[3]==handle and forwarded[4]==origin)
+    near(forwarded[5].X,101)
+    assert(forwarded[6]==TargetPlr.Character.HumanoidRootPart and forwarded[7]==normal and forwarded[8]=="extra")
+end)
+test("malformed ShootGun preserves all arguments",function()
+    MainEvent=remote
+    local handle={mockType="Instance",IsA=function() return true end}
+    hooked(remote,"ShootGun",handle,42,Vector3.zero)
+    assert(forwarded[3]==handle and forwarded[4]==42 and forwarded[5]==Vector3.zero)
+end)
+test("direct FireServer backend redirects cached calls",function()
+    assert(StaticRuntime.installDirectFire())
+    assert(directHook(remote,"UpdateMousePos",Vector3.zero,"extra",nil,7)=="direct-forwarded")
+    near(directForwarded[3].X,101);assert(directForwarded.n==6 and directForwarded[6]==7)
+end)
+test("unsupported packets are preserved and reported",function()
+    hooked(remote,"UpdateMousePos",42)
+    assert(forwarded[3]==42 and StaticRuntime.aimStatus=="Unsupported aim payload: UpdateMousePos")
 end)
 test("other lock mode passes unchanged",function()
     Static.Tech.LockType="Index";hooked(remote,"UpdateMousePos",42);assert(forwarded[3]==42)
@@ -110,7 +176,7 @@ local Workspace = {CurrentCamera = {CFrame = {p = Vector3.zero}}}
 local visible = true
 local function cframe_to_viewport() return Vector3.zero, visible end
 vectorMT.__index = function(v,key)
-    if key == "magnitude" then return math.sqrt(v.X*v.X+v.Y*v.Y+v.Z*v.Z) end
+    if key == "magnitude" or key == "Magnitude" then return math.sqrt(v.X*v.X+v.Y*v.Y+v.Z*v.Z) end
 end
 -- INSERT_ESP_CHECK
 local function makeESP(rig)
@@ -148,4 +214,86 @@ end)
 test("ESP hides off-screen character",function()
     local object=makeESP();visible=false;assert(object:Check()==false);visible=true
 end)
+local TargetAimbot = {CSync={Enabled=false}}
+local movementCharacter
+local LocalPlayer = {Character=nil}
+-- INSERT_MOVEMENT
+local function setupMovement()
+    local humanoid={Health=100,MoveDirection=Vector3.new(1,0,0),WalkSpeed=18,Parent=true}
+    local root={CFrame=Vector3.zero,Anchored=false}
+    local character={Humanoid=humanoid,HumanoidRootPart=root}
+    function character:FindFirstChild(name) return self[name] end
+    function character:FindFirstChildOfClass(name) return self[name] end
+    LocalPlayer.Character=character
+    Static.Tech.cframespeedtoggle=true;Static.Tech.speedvalue=1
+    StaticRuntime.flyEnabled=false;TargetAimbot.CSync.Enabled=false
+    return root,humanoid
+end
+test("Speed travels the same distance at 30 and 120 FPS",function()
+    local slow=setupMovement();for _=1,30 do StaticRuntime.speedStep(1/30) end
+    local fast=setupMovement();for _=1,120 do StaticRuntime.speedStep(1/120) end
+    near(slow.CFrame.X,fast.CFrame.X);near(fast.CFrame.X,30)
+end)
+test("Speed clamps a stalled frame",function()
+    local root=setupMovement();StaticRuntime.speedStep(2);near(root.CFrame.X,1.5)
+end)
+test("Speed does not fight Fly or CSync",function()
+    local root=setupMovement();StaticRuntime.flyEnabled=true;StaticRuntime.speedStep(0.02);near(root.CFrame.X,0)
+    StaticRuntime.flyEnabled=false;TargetAimbot.CSync.Enabled=true;StaticRuntime.speedStep(0.02);near(root.CFrame.X,0)
+    TargetAimbot.CSync.Enabled=false
+end)
+test("Speed tolerates respawn",function()
+    LocalPlayer.Character=nil;StaticRuntime.speedStep(0.02)
+end)
+test("WalkSpeed restores original value when disabled",function()
+    local _,humanoid=setupMovement();Static.Tech.WalkSpeed=32
+    StaticRuntime.setWalkSpeed(true);near(humanoid.WalkSpeed,32)
+    StaticRuntime.setWalkSpeed(false);near(humanoid.WalkSpeed,18)
+end)
+test("WalkSpeed does not multiply macro speed",function()
+    local _,humanoid=setupMovement();Static.Tech.MacroSpeed=999;Static.Tech.WalkSpeed=36
+    StaticRuntime.setWalkSpeed(true);near(humanoid.WalkSpeed,36);StaticRuntime.setWalkSpeed(false)
+end)
+local requests = 0
+local cachedFiles = {}
+local game = {HttpGet=function(_,url)
+    requests += 1
+    assert(url=="https://test.invalid/dependency")
+    return "return 123"
+end}
+local task = {spawn=function(callback) callback() end,wait=function() error("unexpected wait") end}
+local function isfile(path) return cachedFiles[path]~=nil end
+local function readfile(path) return cachedFiles[path] end
+local function writefile(path,source) cachedFiles[path]=source end
+local function isfolder() return true end
+local function makefolder() end
+-- INSERT_BOOT_CACHE
+test("cold dependency loads once and writes cache",function()
+    assert(StaticBoot.load("https://test.invalid/dependency","test")==123)
+    assert(requests==1 and cachedFiles["Static/Cache/test-v2.lua"]=="return 123")
+end)
+test("warm dependency uses cache without another request",function()
+    assert(StaticBoot.load("https://test.invalid/dependency","test")==123 and requests==1)
+end)
+test("invalid cached source falls back to downloaded source",function()
+    cachedFiles["Static/Cache/test-v2.lua"]="invalid lua ???"
+    assert(StaticBoot.load("https://test.invalid/dependency","test")==123)
+end)
+local Enum={HumanoidStateType={GettingUp="GettingUp"}}
+-- INSERT_FLY_CLEANUP
+test("Fly cleanup releases every resource and restores humanoid state",function()
+    local disconnected=0
+    StaticRuntime.flyStep={Disconnect=function() disconnected+=1 end}
+    local destroyed=0
+    for _,key in ipairs({"flyVelocity","flyOrientation","flyAttachment"}) do
+        StaticRuntime[key]={Destroy=function() destroyed+=1 end}
+    end
+    local humanoid={Parent=true,ChangeState=function(self,state) self.lastState=state end}
+    StaticRuntime.flyHumanoid=humanoid
+    StaticRuntime.flyPlatformStand=false;StaticRuntime.flyAutoRotate=true
+    StaticRuntime.stopFly()
+    assert(disconnected==1 and destroyed==3 and StaticRuntime.flyStep==nil)
+    assert(humanoid.PlatformStand==false and humanoid.AutoRotate==true and humanoid.lastState=="GettingUp")
+end)
+test("Fly cleanup is safe when called twice",function() StaticRuntime.stopFly() end)
 print(tostring(count).." regression checks passed")

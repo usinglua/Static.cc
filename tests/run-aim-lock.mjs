@@ -27,6 +27,8 @@ fixture = fixture.replace('-- INSERT_FLY_CLEANUP', () => extract(
 fixture = fixture.replace('-- INSERT_MENU_BUTTON', () => extract(
     'function StaticBoot.bindMenuButton(button, inputService, library, window)',
     'StaticBoot.bindMenuButton(Image3, UserInputService, Library, Window)'));
+fixture = fixture.replace('-- INSERT_MOUSE_SCOPE', () => extract(
+    'function StaticRuntime.isWeaponCaller(caller)', 'StaticRuntime.wrap ='));
 const directory = await mkdtemp(join(tmpdir(), 'static-aim-test-'));
 try {
     const path = join(directory, 'test.luau');

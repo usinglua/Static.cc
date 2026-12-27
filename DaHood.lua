@@ -2211,29 +2211,24 @@ Static.Tech.RESOLVER = "MoveDirection"
 
 -- Hooks fail independently: an unavailable Index hook must not abort the UI.
 StaticRuntime.mouse = LocalPlayer:GetMouse()
-if game.PlaceId == 9825515356 and type(getsenv) == "function" then
-    task.spawn(function()
-        local framework = LocalPlayer.PlayerGui:WaitForChild("Framework", 10)
-        if not framework then return end
-        local ok, environment = pcall(getsenv, framework)
-        if not ok or type(environment) ~= "table" then return end
-        RunService.PostSimulation:Connect(function()
-            if Static.Tech.Enabled and (Static.Tech.LockType == "Index" or Static.Tech.LockType == "Auto") then
-                local position = TargetFuturePosition()
-                if position and type(environment._G) == "table" then
-                    environment._G.MOUSE_POSITION = position
-                end
-            end
-        end)
-    end)
+-- Never overwrite the game's shared mouse position: shop interaction uses it too.
+function StaticRuntime.isWeaponCaller(caller)
+    local character = LocalPlayer.Character
+    local tool = character and character:FindFirstChildOfClass("Tool")
+    if not caller or not tool or not tool:FindFirstChild("Handle") then return false end
+    return caller:IsDescendantOf(tool)
 end
+function StaticRuntime.canRedirectMouse(caller)
+    return Static.Tech.Enabled and Static.Tech.LockType == "Index" and StaticRuntime.isWeaponCaller(caller)
+end
+
 StaticRuntime.wrap = type(newcclosure) == "function" and newcclosure or function(callback) return callback end
 if type(hookmetamethod) == "function" then
     local previousIndex
     local ok, err = pcall(function()
         previousIndex = hookmetamethod(game, "__index", StaticRuntime.wrap(function(self, key)
             if self == StaticRuntime.mouse and (key == "Hit" or key == "Target" or key == "UnitRay")
-                and Static.Tech.Enabled and (Static.Tech.LockType == "Index" or Static.Tech.LockType == "Auto") then
+                and type(getcallingscript) == "function" and StaticRuntime.canRedirectMouse(getcallingscript()) then
                 local position = TargetFuturePosition()
                 if position then
                     if key == "Hit" then return CFrame.new(position) end
@@ -2262,8 +2257,47 @@ StaticRuntime.aimCommands = {
     MouseUpdatedPos = true, MoonUpdateMousePos = true, Mouse = true,
 }
 StaticRuntime.shotCommands = {Shoot = true, ShootGun = true, FireGun = true}
-StaticRuntime.aimStatus = "Waiting for aim data"
+StaticRuntime.aimStatus = "No confirmed shot"
+StaticRuntime.redirectedPackets, StaticRuntime.weaponPackets = 0, 0
+StaticRuntime.packetHistory = {}
+function StaticRuntime.isAimRemote(remote)
+    if remote == MainEvent and MainEvent ~= nil then return true end
+    if MainEvent and type(compareinstances) == "function" then
+        local ok, equal = pcall(compareinstances, remote, MainEvent)
+        return ok and equal
+    end
+    return false
+end
+function StaticRuntime.describePacket(...)
+    local fields = {}
+    for index = 1, math.min(select("#", ...), 8) do
+        local value = select(index, ...)
+        local kind = typeof(value)
+        if index == 1 and type(value) == "string" then kind = value:sub(1, 60) end
+        if type(value) == "table" then
+            local keys = {}
+            for key, entry in pairs(value) do
+                if #keys >= 6 then break end
+                table.insert(keys, tostring(key):sub(1, 24) .. ":" .. typeof(entry))
+            end
+            table.sort(keys)
+            kind = "table{" .. table.concat(keys, ",") .. "}"
+        end
+        table.insert(fields, kind)
+    end
+    return table.concat(fields, " / ")
+end
+function StaticRuntime.recordPacket(...)
+    local signature = StaticRuntime.describePacket(...)
+    if StaticRuntime.packetHistory[#StaticRuntime.packetHistory] ~= signature then
+        table.insert(StaticRuntime.packetHistory, signature)
+        if #StaticRuntime.packetHistory > 4 then table.remove(StaticRuntime.packetHistory, 1) end
+    end
+    StaticRuntime.lastPacket = signature
+end
 function StaticRuntime.routeAim(remote, ...)
+    if not StaticRuntime.isAimRemote(remote) then return nil end
+    StaticRuntime.recordPacket(...)
     local command = select(1, ...)
     if type(command) ~= "string" then return nil end
     local mouseUpdate = StaticRuntime.aimCommands[command]
@@ -2289,6 +2323,8 @@ function StaticRuntime.routeAim(remote, ...)
         arguments[4], arguments[5] = position, targetPart
         StaticRuntime.aimStatus = "Redirecting weapon hit: " .. command
         StaticRuntime.lastRedirect = os.clock()
+        StaticRuntime.redirectedPackets += 1
+        StaticRuntime.weaponPackets += 1
         return arguments
     end
     local replacement
@@ -2310,7 +2346,22 @@ function StaticRuntime.routeAim(remote, ...)
     end
     StaticRuntime.aimStatus = "Redirecting: " .. command
     StaticRuntime.lastRedirect = os.clock()
+    StaticRuntime.redirectedPackets += 1
+    if shot then StaticRuntime.weaponPackets += 1 end
     return table.pack(command, replacement, select(3, ...))
+end
+function StaticRuntime.getAimReport()
+    return table.concat({
+        "Static.cc aim diagnostics (client routing; no confirmed server hit)",
+        "executor=" .. executorName .. " | place=" .. tostring(game.PlaceId),
+        "enabled=" .. tostring(Static.Tech.Enabled) .. " | method=" .. tostring(Static.Tech.LockType),
+        "target=" .. (TargetPlr and TargetPlr.DisplayName or "none") .. " | remote=" .. tostring(MainEvent),
+        "namecall=" .. tostring(StaticRuntime.namecallReady) .. " | direct=" .. tostring(StaticRuntime.directReady),
+        "client rewrites=" .. StaticRuntime.redirectedPackets .. " | weapon rewrites=" .. StaticRuntime.weaponPackets,
+        "last outgoing=" .. (StaticRuntime.lastPacket or "none observed"),
+        "state=" .. StaticRuntime.aimStatus,
+        "recent packets=" .. table.concat(StaticRuntime.packetHistory, " ; "),
+    }, "\n")
 end
 function StaticRuntime.installNamecall()
     if type(getnamecallmethod) ~= "function" then return false end
@@ -2355,13 +2406,15 @@ if not hookOK or not hookInstalled then
     warn("Static.cc: Namecall hook unavailable in this executor")
 end
 
-for _, value in ipairs(ReplicatedStorage:GetChildren()) do
-    if value:IsA("RemoteEvent") and (value.Name == "MainEvent" or value.Name == "Bullets"
-        or value.Name == ".gg/untitledhood" or value.Name == "Remote" or value.Name == "MAINEVENT") then
-        MainEvent = value
-        break
-    end
+for _, name in ipairs({"MainEvent", "MAINEVENT", "MainRemoteEvent", "Bullets", ".gg/untitledhood", "Remote"}) do
+    local remote = ReplicatedStorage:FindFirstChild(name, true)
+    if remote and remote:IsA("RemoteEvent") then MainEvent = remote; break end
 end
+ReplicatedStorage.DescendantAdded:Connect(function(remote)
+    if not MainEvent and remote:IsA("RemoteEvent") and (remote.Name == "MainEvent" or remote.Name == "MainRemoteEvent") then
+        MainEvent = remote
+    end
+end)
 
 StaticRuntime.toolConnections = {}
 function StaticRuntime.bindCharacter(character)
@@ -2956,8 +3009,20 @@ function StaticRuntime.speedStep(deltaTime)
     local speed = math.clamp(tonumber(Static.Tech.speedvalue) or 1, 0, 5) * 30
     root.CFrame += direction * speed * math.clamp(deltaTime, 0, 0.05)
 end
+function StaticRuntime.updateWalkSpeed(deltaTime)
+    if not StaticRuntime.walkEnabled then return end
+    StaticRuntime.walkElapsed = (StaticRuntime.walkElapsed or 0) + deltaTime
+    if StaticRuntime.walkElapsed < 0.1 then return end
+    StaticRuntime.walkElapsed = 0
+    local humanoid = StaticRuntime.walkHumanoid
+    if humanoid and humanoid.Parent and humanoid.Health > 0 then
+        local speed = math.clamp(tonumber(Static.Tech.WalkSpeed) or 32, 0, 100)
+        if humanoid.WalkSpeed ~= speed then humanoid.WalkSpeed = speed end
+    end
+end
 function StaticRuntime.setWalkSpeed(enabled)
     StaticRuntime.walkEnabled = enabled
+    StaticRuntime.walkElapsed = 0
     if StaticRuntime.walkHumanoid and StaticRuntime.walkHumanoid.Parent and StaticRuntime.walkOriginal then
         StaticRuntime.walkHumanoid.WalkSpeed = StaticRuntime.walkOriginal
     end
@@ -3037,6 +3102,7 @@ end)
 RunService.Heartbeat:Connect(LPH_JIT(function(deltaTime)
     updateBreatheEffect()
     StaticRuntime.speedStep(deltaTime)
+    StaticRuntime.updateWalkSpeed(deltaTime)
 end))
 
 GetClosestToMouse = function()
@@ -3556,8 +3622,19 @@ Flag = "Locking Method",
 })
 
 TargetAimSection:Button({Name = "Aim status", Callback = function()
-    Library:Notification(StaticRuntime.aimStatus .. " | Namecall: " .. tostring(StaticRuntime.namecallReady)
-        .. " | Direct: " .. tostring(StaticRuntime.directReady), 6)
+    Library:Notification("Client rewrites: " .. StaticRuntime.redirectedPackets .. " | weapon rewrites: " .. StaticRuntime.weaponPackets, 8)
+    Library:Notification(StaticRuntime.lastPacket and ("Outgoing: " .. StaticRuntime.lastPacket) or "No weapon remote data observed", 10)
+    warn(StaticRuntime.getAimReport())
+end})
+TargetAimSection:Button({Name = "Copy aim report", Callback = function()
+    local report = StaticRuntime.getAimReport()
+    if type(setclipboard) == "function" then
+        setclipboard(report)
+        Library:Notification("Aim report copied", 3)
+    else
+        warn(report)
+        Library:Notification("Aim report written to console", 5)
+    end
 end})
 
 local BulletHaha = SubPage1:Section({Name = "Gun Modification", Side = "Left"})
@@ -4002,6 +4079,7 @@ MTSectionS:Slider({Name = "Walk Speed", Flag = "StaticWalkSpeed", Min = 0, Max =
         if StaticRuntime.walkEnabled and humanoid and humanoid.Parent then humanoid.WalkSpeed = value end
     end
 })
+MTSectionS:Toggle({Name = "WalkSpeed Enabled", Flag = "StaticWalkSpeedEnabled", Callback = StaticRuntime.setWalkSpeed})
 MTSectionS:Button({Name = "Load WalkSpeed", Callback = function()
     if Macro23 then Library:Notification("Already Loaded.", 3); return end
     Macro23 = true
@@ -5733,6 +5811,7 @@ end})
         Default = Library.Accent,
         Callback = function(State)
             Library:ChangeAccent(State)
+            if StaticBoot.updateMenuAccent then StaticBoot.updateMenuAccent(State) end
         end
     })
 
@@ -5856,9 +5935,22 @@ Image3.Name = "Image3"
 Image3.Parent = Ui22
 Image3.Active = true
 Image3.Draggable = false
-Image3.BackgroundColor3 = Color3.fromRGB(20, 20, 20)
-Image3.BackgroundTransparency = 1
-Image3.Size = UDim2.new(0, 90, 0, 90)
+Image3.BackgroundColor3 = Library.Accent:Lerp(Color3.new(0,0,0), 0.72)
+Image3.BackgroundTransparency = 0.08
+Image3.Size = UDim2.fromOffset(64, 64)
+Image3.Modal = false
+Image3.AutoButtonColor = true
+local menuStroke = Instance.new("UIStroke", Image3)
+menuStroke.Color, menuStroke.Thickness = Library.Accent, 1.5
+local menuLogo = Instance.new("ImageLabel", Image3)
+menuLogo.Name = "StaticLogo"
+menuLogo.BackgroundTransparency, menuLogo.Active = 1, false
+menuLogo.Position, menuLogo.Size = UDim2.fromScale(0.13,0.13), UDim2.fromScale(0.74,0.74)
+menuLogo.ImageColor3, menuLogo.ScaleType = Library.Accent, Enum.ScaleType.Fit
+function StaticBoot.updateMenuAccent(color)
+    Image3.BackgroundColor3 = color:Lerp(Color3.new(0,0,0), 0.72)
+    menuLogo.ImageColor3, menuStroke.Color = color, color
+end
 Image3.Image = ""
 Image3.ImageColor3 = Color3.new(1,1,1)
 Image3.ScaleType = Enum.ScaleType.Fit
@@ -5875,9 +5967,9 @@ task.spawn(function()
         end
         return resolver(path)
     end)
-    if ok and asset then Image3.Image = asset end
+    if ok and asset then menuLogo.Image = asset end
 end)
-Image3.Position = UDim2.new(1, -95, 0, 5)
+Image3.Position = UDim2.new(1, -80, 0, 120)
 
 
 
@@ -5896,6 +5988,15 @@ Ui2corner.Parent = Image3
 function StaticBoot.bindMenuButton(button, inputService, library, window)
     local press, origin, buttonOrigin, dragged
     local lastToggle, suppressClickUntil = -math.huge, 0
+    local holder = window.Elements and window.Elements.Base or library.Holder
+    local function syncVisibility()
+        local root = holder and holder:FindFirstAncestorOfClass("ScreenGui")
+        if root then root.Enabled = holder.Visible end
+    end
+    if holder and holder.GetPropertyChangedSignal then
+        holder:GetPropertyChangedSignal("Visible"):Connect(syncVisibility)
+    end
+    syncVisibility()
     local function toggle()
         local now = os.clock()
         if now < suppressClickUntil or now - lastToggle < 0.2 then return end
@@ -5906,11 +6007,8 @@ function StaticBoot.bindMenuButton(button, inputService, library, window)
         library:SetOpen(nextOpen)
         -- Both UI variants must agree with the real window visibility.
         library.Open = nextOpen
-        if holder then
-            holder.Visible = nextOpen
-            local root = holder:FindFirstAncestorOfClass("ScreenGui")
-            if root then root.Enabled = true end
-        end
+        if holder then holder.Visible = nextOpen end
+        syncVisibility()
     end
     button.InputBegan:Connect(function(input)
         if press then return end

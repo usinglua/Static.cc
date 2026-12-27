@@ -92,6 +92,7 @@ StaticRuntime.wrap=function(callback) return callback end
 -- INSERT_NAMECALL
 assert(StaticRuntime.installNamecall())
 local remote={}
+MainEvent=remote
 Static.Tech.Enabled=true;Static.Tech.LockType="Namecall";Static.Tech.ResolverEnabled=false
 TargetPlr=makeTarget(100,10,0);advance(0.01)
 test("matching remote command is redirected and extra arguments survive",function()
@@ -348,5 +349,48 @@ test("second touch closes the window",function()
     local input={UserInputType="Touch",Position=Vector3.zero}
     button.InputBegan:Fire(input);service.InputEnded:Fire(input);assert(holder.Visible)
     advance(0.3);button.InputBegan:Fire(input);service.InputEnded:Fire(input);assert(not holder.Visible)
+end)
+-- INSERT_MOUSE_SCOPE
+local function setupWeaponCaller()
+    local tool={FindFirstChild=function(_,name) if name=="Handle" then return {} end end}
+    LocalPlayer.Character={FindFirstChildOfClass=function(_,class) if class=="Tool" then return tool end end}
+    return {IsDescendantOf=function() return true end},{IsDescendantOf=function() return false end}
+end
+test("Auto leaves global mouse coordinates untouched",function()
+    local weapon=setupWeaponCaller();Static.Tech.Enabled=true;Static.Tech.LockType="Auto"
+    assert(not StaticRuntime.canRedirectMouse(weapon))
+end)
+test("Index cannot redirect shop or GUI scripts",function()
+    local _,shop=setupWeaponCaller();Static.Tech.LockType="Index"
+    assert(not StaticRuntime.canRedirectMouse(shop) and not StaticRuntime.canRedirectMouse(nil))
+end)
+test("Index is restricted to the equipped weapon script",function()
+    local weapon=setupWeaponCaller();Static.Tech.LockType="Index"
+    assert(StaticRuntime.canRedirectMouse(weapon))
+end)
+test("mouse-update command on unrelated remote remains unchanged",function()
+    Static.Tech.LockType="Auto";TargetPlr=makeTarget(100,10,0);advance(0.01)
+    hooked({},"UpdateMousePos",Vector3.zero);assert(forwarded[3]==Vector3.zero)
+end)
+test("unknown weapon packet is reported without modifying it",function()
+    MainEvent=remote;hooked(remote,"UnknownShot",123)
+    assert(forwarded[2]=="UnknownShot" and forwarded[3]==123)
+    assert(StaticRuntime.lastPacket=="UnknownShot / number")
+end)
+test("WalkSpeed reapplies after a local property reset",function()
+    local _,humanoid=setupMovement();Static.Tech.WalkSpeed=32
+    StaticRuntime.setWalkSpeed(true);humanoid.WalkSpeed=18
+    StaticRuntime.updateWalkSpeed(0.1);near(humanoid.WalkSpeed,32)
+    StaticRuntime.setWalkSpeed(false)
+end)
+test("disabled WalkSpeed does not fight other speed updates",function()
+    local _,humanoid=setupMovement();StaticRuntime.setWalkSpeed(false);humanoid.WalkSpeed=20
+    StaticRuntime.updateWalkSpeed(0.2);near(humanoid.WalkSpeed,20)
+end)
+test("hidden menu disables the entire UI root",function()
+    local button,_,holder,_,root=setupMenu()
+    assert(not holder.Visible and not root.Enabled)
+    button.MouseButton1Click:Fire();assert(root.Enabled)
+    advance(0.3);button.MouseButton1Click:Fire();assert(not root.Enabled)
 end)
 print(tostring(count).." regression checks passed")
